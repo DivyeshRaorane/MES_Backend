@@ -46,7 +46,6 @@ export const validateRewindS = async (bobbin_no) => {
 };
 
 export const submitRewindS = async (payload) => {
-    console.log("WHat is rew paylaod:", payload)
     const client = await pool.connect();
 
     try {
@@ -173,7 +172,7 @@ export const submitRewindS = async (payload) => {
                 // not rewound). Stamp final_grade_date (timestamp without time
                 // zone) since we are setting a final_grade.
                 await client.query(
-                    `UPDATE bobbin_entries SET temp_grade = 'FAIL', final_grade = 'FAIL',dispatch_status = 'FAIL', final_grade_date = NOW() WHERE bobbin_no = $1`,
+                    `UPDATE bobbin_entries SET temp_grade = 'FAIL', final_grade = 'FAIL',dispatch_status = 'FAIL', final_grade_date = NOW(), submit_date = NOW() WHERE bobbin_no = $1`,
                     [bobbin.bobbin_no]
                 );
 
@@ -217,7 +216,7 @@ export const submitRewindS = async (payload) => {
             // final_grade_date (timestamp without time zone) since we are
             // setting a final_grade.
             await client.query(
-                `UPDATE bobbin_entries SET temp_grade = 'REW', final_grade = 'REW', dispatch_status = 'REW', final_grade_date = NOW() WHERE bobbin_no = $1`,
+                `UPDATE bobbin_entries SET temp_grade = 'REW', final_grade = 'REW', dispatch_status = 'REW', final_grade_date = NOW(), submit_date = NOW() WHERE bobbin_no = $1`,
                 [bobbin.bobbin_no]
             );
 

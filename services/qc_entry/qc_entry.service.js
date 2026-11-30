@@ -643,9 +643,9 @@ export const ptCheckByBobbinS = async (bobbin_no) => {
         return {
             success: true,
             found: true,
-            full_check: true,
-            is_sample: true,
-            full_mbend: true,
+            full_check: false,
+            is_sample: false,
+            full_mbend: false,
             product_type: row.product_type,
             bobbin_fid: row.bobbin_fid,
             flaw_rewind_instr: null,
@@ -1131,9 +1131,9 @@ export const submitFinalQcS = async (bobbin_no) => {
             values
         );
 
-        // Sync temp_grade into bobbin_entries against bobbin_no
+        // Sync temp_grade into bobbin_entries against bobbin_no and stamp submit_date
         await client.query(
-            `UPDATE bobbin_entries SET temp_grade = $2 WHERE bobbin_no = $1`,
+            `UPDATE bobbin_entries SET temp_grade = $2, submit_date = NOW() WHERE bobbin_no = $1`,
             [bobbin_no, tempGrade]
         );
 

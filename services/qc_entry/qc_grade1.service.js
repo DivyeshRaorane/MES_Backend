@@ -145,13 +145,17 @@ function isTopBottomParameter(paramName) {
 // Helper: returns true if qc_entry_temp.status for this bobbin is 'RETEST' (OTDR retest pending)
 async function isRetestRequired(client, bobbinNo) {
   const statusRes = await client.query(
-    `SELECT status FROM qc_entry_temp WHERE bobbin_no = $1`,
+    `SELECT status, remark FROM qc_entry_temp WHERE bobbin_no = $1`,
     [bobbinNo]
   );
 
   const status = (statusRes.rows[0]?.status || '').toString().trim().toUpperCase();
+  const retest_remark = (statusRes.rows[0]?.remark || '').trim().toUpperCase();
 
-  return status === 'RETEST';
+ return {
+  isRetest: status === 'RETEST',
+  remark: retest_remark 
+};
 }
 
 // Find which bobbin MBend must be tested on (same rule as mbend_copy.service.js)
@@ -208,14 +212,14 @@ export async function validateBobbinQC(bobbinNo) {
 
     const measurement = measurementRes.rows[0];
     const product_type = measurement.product_type;
-    console.log("product_type:", product_type)
-
+    
     const bobbinRes = await client.query(
     `SELECT fiber_color
      FROM bobbin_entries
      WHERE bobbin_no = $1`,
     [bobbinNo]
 );
+
 
 if (bobbinRes.rows.length === 0) {
     return {
@@ -260,16 +264,8 @@ else {
       : product_type;
 
   
-    const parametersToCheckQuery = `Select mandatory_params from grade_mandatory where product_type = $1;`;
-    const parametersToCheckRes = await client.query(parametersToCheckQuery, [effectiveProductType])
-
-    console.log("parametrs to check:", parametersToCheckRes.rows.length)
-    const parametersToCheck = parametersToCheckRes.rows[0]?.mandatory_params
-      ?.split(',')
-      .map(param => param.trim()) || [];
-
-      console.log("param:", parametersToCheck)
-
+    // NOTE: mandatory parameters are now resolved PER TIER (per product_type + grade)
+    // after the spec tiers are loaded - see "mandatoryByTier" below.
 
 
     const fullCheckQuery = `Select full_check from pt_entry where bobbin_no = $1;`;
@@ -329,10 +325,10 @@ else {
       const productTypeInOrder = [SECONDARY_PRODUCT_TYPE_FOR_LOW_MAC, product_type];
       const dualSpecsQuery = `
         SELECT * FROM qc_grade 
-        WHERE product_type = ANY($1) AND Status = true 
+        WHERE product_type = ANY($1) AND Status = true AND color_type = $2
         ORDER BY array_position($1, product_type), priority ASC;
       `;
-      specsRes = await client.query(dualSpecsQuery, [productTypeInOrder]);
+      specsRes = await client.query(dualSpecsQuery, [productTypeInOrder, fiber_type]);
     } else {
       const specsQuery = `
         SELECT * FROM qc_grade 
@@ -349,28 +345,30 @@ else {
 
     const specificationTiers = specsRes.rows;
 
+    
     // --- NEW LOGIC: Determine which parameters are still null/missing AFTER top-bottom sync.
     // If ANY parameter is missing, we do NOT enter the grade-check loop at all for ANY tier -
     // we just report back which parameters are missing so the operator knows what to test. ---
     const missingParameters = [];
-    for (const paramName of parametersToCheck) {
-      const rawValue = measurement[paramName];
-      if (rawValue === null || rawValue === undefined || rawValue === '') {
-        missingParameters.push(paramName);
-      }
-    }
+
+    // Load mandatory parameters for every (product_type, grade) used by the tiers.
+    // Each grade has its own mandatory list, so each tier is checked with its own list.
+    const mandatoryKey = (pt, grade) =>
+      `${(pt || '').toString().trim().toUpperCase()}|${(grade || '').toString().trim().toUpperCase()}`;
+
+    const tierProductTypes = [...new Set(specificationTiers.map(t => t.product_type))];
+    const mandatoryRes = await client.query(
+      `SELECT product_type, grade, mandatory_params FROM grade_mandatory WHERE product_type = ANY($1);`,
+      [tierProductTypes]
+    );
 
 
-
-    if (missingParameters.length > 0) {
-      return {
-        status: 'MISSING_DATA',
-        matched_grade: null,
-        matched_priority: null,
-        metrics: { total_checks_performed: 0 },
-        missing_parameters: missingParameters, // params null/missing after top-bottom sync - no grade check was run
-        failure_details: null
-      };
+    const mandatoryByTier = new Map();
+    for (const row of mandatoryRes.rows) {
+      mandatoryByTier.set(
+        mandatoryKey(row.product_type, row.grade),
+        (row.mandatory_params || '').split(',').map(param => param.trim()).filter(Boolean)
+      );
     }
 
     let totalChecksPerformed = 0;
@@ -380,6 +378,34 @@ else {
     // C. OUTER LOOP: Iterate over each Priority Tier (Grade A+, Grade A, etc.)
     for (const tier of specificationTiers) {
       let tierPassed = true;
+
+    
+
+      // Mandatory parameters belong to THIS tier's grade (not any other grade)
+      const parametersToCheck = mandatoryByTier.get(mandatoryKey(tier.product_type, tier.grade));
+
+      
+      if (!parametersToCheck || parametersToCheck.length === 0) {
+        return {
+          status: 'ERROR',
+          message: `No mandatory parameters configured for product_type ${tier.product_type}, grade ${tier.grade}.`
+        };
+      }
+
+      // If any mandatory parameter of this tier is still missing (after top-bottom sync),
+      // stop and tell the operator what to test.
+      const tierMissingParameters = parametersToCheck.filter(paramName => isEmpty(measurement[paramName]));
+
+      if (tierMissingParameters.length > 0) {
+        return {
+          status: 'MISSING_DATA',
+          matched_grade: null,
+          matched_priority: null,
+          metrics: { total_checks_performed: totalChecksPerformed },
+          missing_parameters: tierMissingParameters, // params null/missing for this tier's grade after top-bottom sync
+          failure_details: null
+        };
+      }
 
       // D. INNER LOOP: Check every single parameter against this tier's rules
       for (const paramName of parametersToCheck) {
@@ -558,7 +584,7 @@ else {
 //  const testBobbins = ['B-FAIL-01', 'B-FAIL-02', 'B-FAIL-03', 'B-FAIL-04', 'B-FAIL-05','B-PASS-APLUS','B-PASS-GRADEA','B-PASS-GRADEB','B-PASS-GRADEC'];
 //
 //  for (const bobbin of testBobbins) {
-//    console.log(`Evaluating Spool: ${bobbin}...`);
+//    .log(`Evaluating Spool: ${bobbin}...`);
 //    const report = await validateBobbinQC(bobbin);
 //    console.log(JSON.stringify(report, null, 2));
 //    console.log('\n-------------------------------------------------------\n');

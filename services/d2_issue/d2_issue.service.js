@@ -27,7 +27,21 @@ export const validateBobbinForD2S = async (bobbin_no, restricted) => {
     // Step 2: Check d2_issue
     if (bobbin.d2_issue === true) {
         return { success: false, message: "This bobbin is already issued for D2." };
+    };
+
+        // Step 2.1: Bobbin must have a QC entry before it can go to D2
+    const qcEntryResult = await pool.query(
+        `SELECT 1 FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
+        [bobbin_no]
+    );
+
+    if (qcEntryResult.rows.length === 0) {
+        return {
+            success: false,
+            message: "Please submit QC for this bobbin first, then it can be processed for D2."
+        };
     }
+
 
     // Step 3: Restricted vs Not-Restricted
     if (restricted) {

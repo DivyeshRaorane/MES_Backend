@@ -38,6 +38,10 @@ const SNAPSHOT_STEPS = [
     name: "fn_insert_draw_summary_report",
     sql: `SELECT public.fn_insert_draw_summary_report(p_date => CURRENT_DATE)`,
   },
+  {
+    name: "fn_insert_fiber_wip",
+    sql: `SELECT public.fn_insert_fiber_wip(p_date => CURRENT_DATE)`,
+  },
 ];
 
 export const runSummaryReportSnapshot = async () => {

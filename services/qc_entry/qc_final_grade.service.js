@@ -43,7 +43,7 @@ const isBlank = (v) => v === null || v === undefined || String(v).trim() === '';
 const processFinalGradePromotion = async (client, bobbin_no) => {
     // Step 1: must exist in bobbin_entries
     const bobbinRes = await client.query(
-        `SELECT bobbin_no, is_pv, is_d2, for_h2 FROM bobbin_entries WHERE bobbin_no = $1`,
+        `SELECT bobbin_no, is_pv, is_d2 FROM bobbin_entries WHERE bobbin_no = $1`,
         [bobbin_no]
     );
 
@@ -51,8 +51,13 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
         return { bobbin_no, status: 'error', message: 'Bobbin not found' };
     }
 
+    const d2Res = await client.query(
+        `SELECT for_h2 FROM d2_issue where bobbin_no = $1`,
+        [bobbin_no]
+    );
+
     // Step 1b: bobbins marked for H2 are not eligible for final grade
-    if (bobbinRes.rows[0].for_h2 === true) {
+    if (d2Res.rows[0].for_h2 === true) {
         return { bobbin_no, status: 'error', message: 'Bobbin is marked for H2, not eligible for final grade' };
     }
 

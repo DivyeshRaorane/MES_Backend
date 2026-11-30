@@ -24,7 +24,7 @@ export const generateProductionReportS = async (reportDate) => {
   const formattedDate = formatDateDDMMYYYY(date);
 
   // Fetch all data in parallel
-  const [yieldData, ptData, breakData, defectData, packingData, fgStockData, prodStagesData, fiberWipData, bobbinColorWipData, prodTrendData, oeeOnDate, oeeCumulative, drawSummaryData, towerDrawSummaryData, ptSummaryData, machinePtSummaryData] = await Promise.all([
+  const [yieldData, ptData, breakData, defectData, packingData, fgStockData, prodStagesData, fiberWipData, bobbinColorWipData, prodTrendData, /* oeeOnDate, oeeCumulative, */ drawSummaryData, towerDrawSummaryData, ptSummaryData, machinePtSummaryData] = await Promise.all([
     pool.query(`SELECT * FROM public.fn_draw_tower_yield_report($1)`, [date]),
     pool.query(`SELECT * FROM public.fn_draw_tower_pt_proof_report($1)`, [date]),
     pool.query(`SELECT * FROM public.fn_machine_wise_break_data($1)`, [date]),
@@ -32,11 +32,20 @@ export const generateProductionReportS = async (reportDate) => {
     pool.query(`SELECT * FROM public.fn_draw_tower_optical_packing_report($1)`, [date]),
     pool.query(`SELECT * FROM public.fn_fg_stock()`),
     pool.query(`SELECT * FROM public.fn_production_stages($1)`, [date]),
-    pool.query(`SELECT * FROM public.fn_wip_fiber_report()`),
+    // Fiber WIP snapshot for the report date (latest snapshot on or before it)
+    pool.query(
+      `SELECT section, "date", g652d250, g657a1250, g657a1200, g657a1180,
+              g657a2250, g657a2200, g657a2180, total
+         FROM public.fiber_wip
+        WHERE "date" = (SELECT MAX("date") FROM public.fiber_wip WHERE "date" <= $1)
+        ORDER BY id`,
+      [date]
+    ),
     pool.query(`SELECT * FROM public.fn_bobbin_color_wip_report()`),
     pool.query(`SELECT * FROM public.fn_production_trend_summary($1)`, [date]),
-    pool.query(`SELECT * FROM public.fn_draw_tower_oee_report($1)`, [date]),
-    pool.query(`SELECT * FROM public.fn_draw_tower_oee_report($1, $2)`, [getFirstDayOfMonth(date), date]),
+    // OEE queries temporarily disabled (re-enable together with oeeOnDate/oeeCumulative above and buildOEESheet below)
+    // pool.query(`SELECT * FROM public.fn_draw_tower_oee_report($1)`, [date]),
+    // pool.query(`SELECT * FROM public.fn_draw_tower_oee_report($1, $2)`, [getFirstDayOfMonth(date), date]),
     // Day-wise draw dashboard: 1st of the month up to the report date
     pool.query(
       `SELECT "day", month_plan, dt_prod, diff, dt_yield, dt_scrap, dt_brk_10k, bfd, lumps, airline, cd2
@@ -67,8 +76,8 @@ export const generateProductionReportS = async (reportDate) => {
   // ========== SHEET 2: Yield / PT / Break / Defect / Packing / FG Stock ==========
   buildProductionSheet(workbook, formattedDate, yieldData.rows, ptData.rows, breakData.rows, defectData.rows, packingData.rows, fgStockData.rows);
 
-  // ========== SHEET 3: OEE Report ==========
-  buildOEESheet(workbook, formattedDate, date, oeeOnDate.rows, oeeCumulative.rows);
+  // ========== SHEET 3: OEE Report (temporarily disabled) ==========
+  // buildOEESheet(workbook, formattedDate, date, oeeOnDate.rows, oeeCumulative.rows);
 
   // ========== SHEET 4: Draw Dashboard (day-wise, month to report date) ==========
   buildDrawProdSheet(workbook, formattedDate, date, drawSummaryData.rows, towerDrawSummaryData.rows);
@@ -112,7 +121,11 @@ function buildCoverSheet(workbook, formattedDate, prodStagesData, fiberWipData, 
 
   // Report Title
   const titleCell = ws.getCell("A5");
-  titleCell.value = `Daily Production Report For :${formattedDate}`;
+  // Title shows the date the report is generated (today in IST), not the data date
+  const todayIST = new Date()
+    .toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" })
+    .replace(/\//g, ".");
+  titleCell.value = `Daily Production Report For :${todayIST}`;
   titleCell.font = { size: 18, bold: true, color: { argb: "FF003399" } };
   titleCell.alignment = { horizontal: "center", vertical: "middle" };
 
@@ -142,7 +155,7 @@ function buildCoverSheet(workbook, formattedDate, prodStagesData, fiberWipData, 
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -155,7 +168,16 @@ function buildCoverSheet(workbook, formattedDate, prodStagesData, fiberWipData, 
   currentRow += 2;
 
   // ===== FIBER WIP TABLE =====
-  currentRow = addDynamicTable(ws, currentRow, "FIBER WIP", `Date: ${formattedDate}`, fiberWipData);
+  // The "date" column is shown in the subtitle instead of repeating on every row
+  const wipSnapshotDate = fiberWipData[0]?.date;
+  const fiberWipRows = fiberWipData.map(({ date: _date, ...rest }) => rest);
+  currentRow = addDynamicTable(
+    ws,
+    currentRow,
+    "FIBER WIP",
+    `Date: ${wipSnapshotDate ? formatDateDDMMYYYY(wipSnapshotDate) : formattedDate}`,
+    fiberWipRows
+  );
 
   // ===== BOBBIN COLOR WIP TABLE =====
   currentRow = addDynamicTable(ws, currentRow, "FG STOCK", `Date: ${formattedDate}`, bobbinColorWipData);
@@ -197,7 +219,7 @@ function buildCoverSheet(workbook, formattedDate, prodStagesData, fiberWipData, 
 
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== undefined && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -241,7 +263,7 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -259,7 +281,7 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
   currentRow = addSectionTitle(ws, currentRow, "PT PROOF TEST REPORT", `Date: ${formattedDate}`, 11);
 
   const ptHeaders = [
-    "Draw Tower",
+    "PT Machine",
     "Total PT (Km)", "PT Yield %", "50.4 %", "PT Brks",
     "Cumm PT (Km)", "Cumm Yield %", "Cumm 50.4 %", "Cumm Brks",
     "Drawn/Theo (Km)", "Cumm Drawn/Theo",
@@ -269,14 +291,14 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
   ptData.forEach((row) => {
     const dataRow = ws.getRow(currentRow);
     const values = [
-      row.draw_tower,
+      row.pt_machine,
       row.ondate_total_pt, row.ondate_pt_yield, row.ondate_pt_50_4, row.ondate_pt_brks_num,
       row.cumm_total_pt, row.cumm_pt_yield, row.cumm_pt_50_4, row.cumm_pt_brks_num,
       row.ondate_drwn_km_theo_km, row.cumm_drwn_km_theo_km,
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -294,20 +316,20 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
   currentRow = addSectionTitle(ws, currentRow, "MACHINE WISE BREAK DATA", `Date: ${formattedDate}`, 3);
 
   const breakHeaders = [
-    "Draw Tower", "On Date PT Brks/1000 Km", "Cumm PT Brks/1000 Km",
+    "PT Machine", "On Date PT Brks/1000 Km", "Cumm PT Brks/1000 Km",
   ];
   currentRow = addTableHeaders(ws, currentRow, breakHeaders);
 
   breakData.forEach((row) => {
     const dataRow = ws.getRow(currentRow);
     const values = [
-      row.draw_tower,
+      row.pt_machine,
       row.ondate_pt_brks_1000,
       row.cumm_pt_brks_1000,
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -340,7 +362,7 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -373,7 +395,7 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -406,7 +428,7 @@ function buildProductionSheet(workbook, formattedDate, yieldData, ptData, breakD
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -453,7 +475,7 @@ function buildOEESheet(workbook, formattedDate, date, oeeOnDate, oeeCumulative) 
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -489,7 +511,7 @@ function buildOEESheet(workbook, formattedDate, date, oeeOnDate, oeeCumulative) 
     ];
     values.forEach((val, idx) => {
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = { size: 10 };
@@ -672,7 +694,7 @@ function writeNumericRow(ws, rowIndex, values, { isTotal = false } = {}) {
   values.forEach((val, idx) => {
     const cell = dataRow.getCell(idx + 1);
     const num = idx > 0 && typeof val === "string" && val.trim() !== "" && !isNaN(val) ? Number(val) : val;
-    cell.value = num !== null && num !== undefined && num !== "" ? num : "-";
+    cell.value = toCellValue(num);
     cell.alignment = { horizontal: "center", vertical: "middle" };
     cell.border = getThinBorder();
     cell.font = isTotal ? { size: 10, bold: true } : { size: 10 };
@@ -683,6 +705,18 @@ function writeNumericRow(ws, rowIndex, values, { isTotal = false } = {}) {
 }
 
 // ==================== HELPER FUNCTIONS ====================
+
+/**
+ * Value to write into a data cell: "-" for blank or zero, otherwise the value.
+ * pg returns numeric columns as strings, so "0", "0.00" and "-0.000" count as
+ * zero as well as the number 0. Text cells such as machine names are untouched.
+ */
+function toCellValue(val) {
+  if (val === null || val === undefined || val === "") return "-";
+  if (typeof val === "number") return val === 0 ? "-" : val;
+  if (typeof val === "string" && val.trim() !== "" && !isNaN(val) && Number(val) === 0) return "-";
+  return val;
+}
 
 function addSectionTitle(ws, row, title, subtitle, colSpan) {
   // Title row
@@ -741,7 +775,7 @@ function addDynamicTable(ws, row, title, subtitle, data) {
     columns.forEach((key, idx) => {
       const val = dataItem[key];
       const cell = dataRow.getCell(idx + 1);
-      cell.value = val !== null && val !== undefined && val !== "" ? val : "-";
+      cell.value = toCellValue(val);
       cell.alignment = { horizontal: "center", vertical: "middle" };
       cell.border = getThinBorder();
       cell.font = isTotal ? { size: 10, bold: true } : { size: 10 };

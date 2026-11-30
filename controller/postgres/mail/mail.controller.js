@@ -178,8 +178,8 @@ export const sendTemplateMailC = async (req, res) => {
 
     // If production_report template, generate Excel and attach
     if (templateName === "production_report") {
-      const { generateProductionReportS } = await import("../../../services/reports/production_report.service.js");
-      const reportDate = templateVars?.reportDate || new Date().toISOString().split("T")[0];
+      const { generateProductionReportS, getDefaultReportDate } = await import("../../../services/reports/production_report.service.js");
+      const reportDate = templateVars?.reportDate || getDefaultReportDate();
 
       mailOptions.templateVars = {
         ...templateVars,

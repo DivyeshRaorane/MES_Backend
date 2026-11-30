@@ -1,6 +1,8 @@
 import pool from "../../db/postgres.js";
 
-export const mbendReassignS = async (bobbin_no) => {
+// options.force = true skips the "temp_grade must be FAIL/REW" check. Used when the
+// sample is being replaced because it failed the MBend spec, not because of its grade.
+export const mbendReassignS = async (bobbin_no, options = {}) => {
     // ── Step 0 — Validation (read-only, done BEFORE opening a transaction) ──
     // These checks only read, so they must not run inside a transaction: an
     // early return from inside BEGIN...COMMIT would release the pooled client
@@ -31,7 +33,7 @@ export const mbendReassignS = async (bobbin_no) => {
         [bobbin_no]
     );
 
-    if (qcResult.rows.length > 0) {
+    if (qcResult.rows.length > 0 && !options.force) {
         const grade = qcResult.rows[0].temp_grade;
         const normalizedGrade = grade === null || grade === undefined ? '' : String(grade).trim().toUpperCase();
         if (normalizedGrade !== 'FAIL' && normalizedGrade !== 'REW') {

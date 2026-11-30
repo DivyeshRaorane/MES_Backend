@@ -1,5 +1,6 @@
 import pool from "../../db/postgres.js";
 import { mbendReassignS } from "./mbend_reassign.service.js";
+import { getMbendSpecS, validateSampleAgainstSpec } from "./mbend_spec.service.js";
 
 const MBEND_COLUMNS = [
     'm_100t_50mm_1550', 'm_100t_50mm_1310', 'm_100t_50mm_1625',
@@ -10,6 +11,26 @@ const MBEND_COLUMNS = [
     'm_1t_15mm_1550', 'm_1t_15mm_1310', 'm_1t_15mm_1625',
     'm_1t_10mm_1550', 'm_1t_10mm_1310', 'm_1t_10mm_1625',
 ];
+
+// Flags are read from the app_config table on every call (config_value = 'true' turns on).
+// A missing row counts as false (original behavior).
+//
+// bypass_sample_grade_check: when true, skip sample temp_grade validation (NULL / REW / FAIL)
+//   and the REW/FAIL self-heal reassign.
+// enable_mbend_spec_check: used together with the bypass above. When true, the sample's MBend
+//   values are checked against the mandatory rows of the mbend_spec table. A failing sample is
+//   replaced via mbendReassignS and the search repeats.
+const CFG_BYPASS_SAMPLE_GRADE_CHECK = 'bypass_sample_grade_check';
+const CFG_ENABLE_MBEND_SPEC_CHECK = 'enable_mbend_spec_check';
+
+const getConfigFlag = async (config_key) => {
+    const res = await pool.query(
+        `SELECT config_value FROM app_config WHERE config_key = $1`,
+        [config_key]
+    );
+    return res.rows.length > 0
+        && String(res.rows[0].config_value).trim().toLowerCase() === 'true';
+};
 
 // export const mbendCopyS = async (bobbin_no) => {
 //     let mbend_copied = false;
@@ -225,6 +246,16 @@ export const mbendCopyS = async (bobbin_no) => {
         let sampleBobbin = null;
         let attempts = 0;
 
+        // Feature flags from app_config (read once per call).
+        const BYPASS_SAMPLE_GRADE_CHECK = await getConfigFlag(CFG_BYPASS_SAMPLE_GRADE_CHECK);
+        const ENABLE_MBEND_SPEC_CHECK = await getConfigFlag(CFG_ENABLE_MBEND_SPEC_CHECK);
+        console.log(`[MBEnd] Flags: bypass_sample_grade_check=${BYPASS_SAMPLE_GRADE_CHECK}, enable_mbend_spec_check=${ENABLE_MBEND_SPEC_CHECK}`);
+
+        // Load the MBend spec once per call (only when the spec check is active).
+        const specRows = BYPASS_SAMPLE_GRADE_CHECK && ENABLE_MBEND_SPEC_CHECK
+            ? await getMbendSpecS()
+            : [];
+
         while (true) {
             const sampleResult = await pool.query(
                 `SELECT bobbin_no, fid, start_length FROM pt_entry
@@ -253,6 +284,83 @@ export const mbendCopyS = async (bobbin_no) => {
             }
 
             const candidate = sampleQC.rows[0];
+
+            // TEMPORARY BYPASS: accept the sample regardless of temp_grade.
+            // Only the MBend value check below decides whether to copy.
+            if (BYPASS_SAMPLE_GRADE_CHECK) {
+                // Spec check off, or sample has no MBend values at all (handled by the
+                // alert logic below, no reassign): accept the sample as-is.
+                const sampleHasAnyMbend = MBEND_COLUMNS.some(
+                    col => candidate[col] !== null && candidate[col] !== undefined
+                );
+                if (!ENABLE_MBEND_SPEC_CHECK || !sampleHasAnyMbend) {
+                    sampleData = candidate;
+                    break;
+                }
+
+                // Spec check: only mandatory columns; a NULL in a mandatory column fails (see mbend_spec table).
+                const specResult = validateSampleAgainstSpec(candidate, specRows);
+                if (specResult.valid) {
+                    sampleData = candidate;
+                    break;
+                }
+
+                console.log(`[MBEnd] Sample ${sampleBobbin.bobbin_no} failed MBend spec:`, JSON.stringify(specResult.violations));
+
+                // Mandatory value missing (NULL): return an error, do NOT reassign.
+                // The operator must complete MBend for these parameters first.
+                const missingColumns = specResult.violations
+                    .filter(v => v.reason === 'missing (mandatory)')
+                    .map(v => v.column);
+                if (missingColumns.length > 0) {
+                    const missingMsg = `Sample bobbin ${sampleBobbin.bobbin_no} has no value for mandatory parameter(s): ${missingColumns.join(', ')}. Please complete MBend for these parameters first.`;
+                    console.warn(`[MBEnd] ${missingMsg}`);
+                    return {
+                        success: true,
+                        message: missingMsg,
+                        mbend_copied,
+                        mac_calculated,
+                        sample_fid,
+                        mac_value,
+                        mbend_missing_value: true,
+                        missing_columns: missingColumns,
+                        sample_bobbin_no: sampleBobbin.bobbin_no
+                    };
+                }
+
+                // Only out-of-spec values (below min / above max / not numeric) reach here → reassign.
+                const specFailReturn = {
+                    success: true,
+                    message: "Sample MBend values failed spec",
+                    mbend_copied,
+                    mac_calculated,
+                    sample_fid,
+                    mac_value,
+                    mbend_spec_failed: true,
+                    sample_bobbin_no: sampleBobbin.bobbin_no,
+                    spec_violations: specResult.violations
+                };
+
+                if (attempts >= MAX_REASSIGN_ATTEMPTS) {
+                    console.warn(`[MBEnd] Reached max reassign attempts (${MAX_REASSIGN_ATTEMPTS}) for ${bobbin_no}; sample ${sampleBobbin.bobbin_no} still fails spec. Stopping.`);
+                    return specFailReturn;
+                }
+
+                attempts++;
+                try {
+                    // force: the sample's grade may be valid/NULL, so skip the FAIL/REW grade check.
+                    const reassignRes = await mbendReassignS(sampleBobbin.bobbin_no, { force: true });
+                    console.log(`[MBEnd] Spec reassign result for ${sampleBobbin.bobbin_no}:`, reassignRes?.message);
+                    if (!reassignRes?.reassigned) {
+                        return specFailReturn;
+                    }
+                } catch (reassignErr) {
+                    console.error(`[MBEnd] Spec reassign error for ${sampleBobbin.bobbin_no}:`, reassignErr.message);
+                    return specFailReturn;
+                }
+                continue; // search again for the newly promoted sample
+            }
+
             const sampleGrade = candidate.temp_grade === null || candidate.temp_grade === undefined
                 ? ''
                 : String(candidate.temp_grade).trim().toUpperCase();
