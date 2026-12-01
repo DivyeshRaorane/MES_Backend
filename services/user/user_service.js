@@ -50,20 +50,29 @@ export const createUser = async ({emp_id,emp_name,emp_mail_id,password,mobile_no
 };
 
 
-export const loginService = async({emp_id,password})=>{
-   
+export const loginService = async({emp_id, password, ip = null, user_agent = null})=>{
+
+    // Record the attempt (fail-safe audit write — never blocks login)
+    const { recordLoginAttempt } = await import('../audit/audit.service.js');
+
     const result = await pool.query(
-        `SELECT emp_id,emp_name,role,password
-        FROM users 
+        `SELECT emp_id,emp_name,role,password,is_active,data_scope,token_version
+        FROM users
         WHERE emp_id = $1`,
         [emp_id]
     );
     const user = result.rows[0];
 
     if(!user){
-      
+        await recordLoginAttempt({ emp_id, ip, success: false, message: 'Unknown emp ID' });
         throw new Error('Invalid Emp ID or password')
     };
+
+    // Deactivated users must NOT receive a token, even with valid credentials.
+    if (user.is_active === false){
+        await recordLoginAttempt({ emp_id, ip, success: false, message: 'Account deactivated' });
+        throw new Error('Account is deactivated. Contact your administrator.')
+    }
 
     const isPasswordValid = await bcrypt.compare(
         password,
@@ -71,12 +80,23 @@ export const loginService = async({emp_id,password})=>{
     );
 
     if(!isPasswordValid){
-        throw new Error('Password is Invalid')
+        await recordLoginAttempt({ emp_id, ip, success: false, message: 'Wrong password' });
+        throw new Error('Invalid Emp ID or password')
     };
+
+    await recordLoginAttempt({ emp_id, ip, success: true, message: 'Login successful' });
+
+    // Resolve the permission context (role grants + user overrides).
+    // Degrades to empty arrays when the permissions tables are not migrated.
+    const { getPermissionContext } = await import('../permission/permission.service.js');
+    const permCtx = await getPermissionContext(emp_id);
 
     const token = jwt.sign(
         {emp_id:user.emp_id,
-            role:user.role
+            role:user.role,
+            scope: permCtx.scope,                       // 'global' | 'department' | 'self'
+            departments: permCtx.departments.map(d => d.name),
+            token_version: user.token_version ?? 1      // bump in DB to revoke all tokens
         },
         process.env.JWT_SECRET,
         {
@@ -96,6 +116,8 @@ export const loginService = async({emp_id,password})=>{
     const departments = deptResult.rows.map(r => r.d_name);
 
     user.departments = departments;
+    user.permissions = permCtx.permissions;
+    user.scope = permCtx.scope;
 
     return{
         user,

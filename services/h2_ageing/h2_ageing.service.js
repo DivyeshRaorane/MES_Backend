@@ -228,6 +228,12 @@ export const issueH2S = async (payload) => {
             ["REWH2", bobbinNos]
         );
 
+        //Update qc_entry
+        await client.query(
+            `UPDATE qc_entry SET temp_grade = $1 WHERE bobbin_no = ANY($2)`,
+            ["REWH2", bobbinNos]
+        );
+
         await client.query("COMMIT");
         return { success: true, message: "H2 Issue created successfully." };
 
@@ -479,7 +485,8 @@ export const save14DayEntryS = async (payload) => {
         // qc_entry: grades only
         const qcResult = await client.query(
             `UPDATE qc_entry
-             SET temp_grade = 'REW', final_grade = 'REW'
+             SET temp_grade = 'REW', final_grade = 'REW',
+             remark = 'This Is H2 Bobbin'
              WHERE bobbin_no = ANY($1)`,
             [bobbinNos]
         );
@@ -490,7 +497,8 @@ export const save14DayEntryS = async (payload) => {
         // qc_entry_temp: grades only
         const qcTempResult = await client.query(
             `UPDATE qc_entry_temp
-             SET temp_grade = 'REW', final_grade = 'REW'
+             SET temp_grade = 'REW', final_grade = 'REW',
+             remark = 'This Is H2 Bobbin'
              WHERE bobbin_no = ANY($1)`,
             [bobbinNos]
         );

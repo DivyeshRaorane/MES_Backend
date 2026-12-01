@@ -20,6 +20,22 @@ import pool from "../../db/postgres.js";
 //   bobbin_entries.final_grade_date         -> mfg      (formatted YYYY-MM)
 // ═══════════════════════════════════════════════════════════════════════════
 
+
+
+//For floor with 2.1
+const STEP = 2.1;
+
+const formatStepLength = (val) => {
+    if (val === null || val === undefined || val === "") return "";
+    const num = Number(val);
+    if (Number.isNaN(num)) return "";
+
+    const flooredMultiple = Math.floor(num / STEP) * STEP;
+    // Clean floating-point artifacts like 50.400000000000006 -> 50.4
+    return Number(flooredMultiple.toFixed(6));
+};
+
+
 // Valid pattern IDs — keep in sync with the frontend's bobbinPatterns.js
 export const VALID_PATTERNS = [1, 2, 3];
 
@@ -89,7 +105,7 @@ export const getBobbinLabelsS = async (bobbinNos, pattern) => {
             bobbin_no: row.bobbin_no,
             fiber_info: `${FIBER_INFO_PREFIX} ${toLabelValue(row.product_type).trim()}`.trim(),
             fiber_color: toLabelValue(row.fiber_color),
-            length: row.length ?? "",
+            length: formatStepLength(row.length),
             mfg: toMfg(row.mfg_date),
         };
 

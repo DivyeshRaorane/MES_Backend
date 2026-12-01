@@ -40,7 +40,9 @@ import h2ChamberRoutes from "./routes/postgress/h2_chamber.routes.js"
 import h2AgeingRoutes from "./routes/postgress/h2_ageing.routes.js"
 import qcGradeRoutes from "./routes/postgress/qc_grade.routes.js"
 import qcEntryRoutes from "./routes/postgress/qc_entry.routes.js"
-import adminUserRoutes from "./routes/postgress/admin_user.routes.js"
+import adminUserRoutes from "./routes/postgress/admin_user.routes.js";
+import meRoutes from "./routes/postgress/me.routes.js";
+import adminPermissionsRoutes from "./routes/postgress/admin_permissions.routes.js";
 import adminDrawMgmtRoutes from "./routes/postgress/admin_draw_management.routes.js"
 import adminShiftRoutes from "./routes/postgress/admin_shift.routes.js"
 import adminGradeRoutes from "./routes/postgress/admin_grade.routes.js"
@@ -193,6 +195,8 @@ app.use("/api", h2AgeingRoutes)
 app.use("/api", qcGradeRoutes)
 app.use("/api", qcEntryRoutes)
 app.use("/api", adminUserRoutes)
+app.use("/api", meRoutes)
+app.use("/api", adminPermissionsRoutes)
 app.use("/api", adminDrawMgmtRoutes)
 app.use("/api", adminShiftRoutes)
 app.use("/api", adminGradeRoutes)

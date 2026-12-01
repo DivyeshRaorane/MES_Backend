@@ -36,9 +36,10 @@ export const fetchBobbinQcS = async (bobbin_no) => {
     let draw_tower_no = null;
     let pt_machine_no = null;
     let coating_type = null;
+    let is_d2 = null; // used for rew_enabled
     try {
         const fiberLengthRes = await pool.query(
-            `SELECT fiber_length, fiber_color,tower_no,pt_machine_no, coating_type FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+            `SELECT fiber_length, fiber_color,tower_no,pt_machine_no, coating_type, is_d2 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
         );
         fiberLengthVal = fiberLengthRes.rows[0]?.fiber_length ?? null;
@@ -46,6 +47,7 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         draw_tower_no = fiberLengthRes.rows[0]?.tower_no ?? null;
         pt_machine_no = fiberLengthRes.rows[0]?.pt_machine_no ?? null;
         coating_type = fiberLengthRes.rows[0]?.coating_type ?? null;
+        is_d2 = fiberLengthRes.rows[0]?.is_d2 ?? null;
 
     } catch (fiberLenErr) {
         console.error(`[fetchBobbinQcS] fiber_length/fiber_color fetch error for ${bobbin_no}:`, fiberLenErr.message);
@@ -117,13 +119,18 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         const qcFinalGrade = qcEntry.rows[0].final_grade;
         const qcHasFinalGrade = qcFinalGrade !== null && qcFinalGrade !== undefined && String(qcFinalGrade).trim() !== '';
 
+        // REW is allowed only when final_grade is empty AND D2 is done.
+        // is_d2 false / null (or lookup failed) -> rew_enabled = false.
+        const isD2Done = is_d2 === true;
+        const rewEnabled = !qcHasFinalGrade && isD2Done;
+
         const data1 = await safeGetBobbinStatus(bobbin_no);
 
         return {
             success: true,
             source: "final",
             editable: false,
-            rew_enabled: !qcHasFinalGrade,
+            rew_enabled: rewEnabled,
             data: { ...qcEntry.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
             data1
         };

@@ -67,7 +67,10 @@ export const login = async(req,res,next)=>{
         }
 
         const result= await loginService({
-            emp_id,password
+            emp_id,
+            password,
+            ip: req.ip,
+            user_agent: req.headers?.['user-agent']
     });
 
         return res.status(200).json({
