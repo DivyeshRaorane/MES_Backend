@@ -200,7 +200,7 @@ export const saveColouringS = async (payload) => {
             comp_batch: parent_bobbin_no || null,
             ud_required: true,
             fg_location: 1207,
-            order_type:"ZFGC"
+            order_type:"ZSFG"
         };
 
         await insertSapTransaction(sap_data, client);
@@ -250,7 +250,7 @@ export const saveColouringS = async (payload) => {
                 comp_quantity: autoScrapLength,
                 ud_required: true,
                 fg_location: 1207,
-                order_type: "ZFGC"
+                order_type: "ZSFG"
             };
 
             await insertSapTransaction(autoScrapSapData, client);

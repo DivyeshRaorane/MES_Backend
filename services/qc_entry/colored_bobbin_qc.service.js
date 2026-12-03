@@ -44,10 +44,11 @@ const COLORED_BOBBIN_COPY_FIELDS = [
     'core_dia_top', 'core_dia_bottom',
     'core_ovality_top', 'core_ovality_bottom',
     'primary_coating_dia_top', 'primary_coating_dia_bottom',
-    'secondary_coating_dia_top', 'secondary_coating_dia_bottom',
+    'secondary_coating_dia_bottom',
     'primary_coating_concentricity_top', 'primary_coating_concentricity_bottom',
     'secondary_coating_concentricity_top', 'secondary_coating_concentricity_bottom',
     'coating_ovality_top', 'coating_ovality_bottom',
+    //'secondary_coating_dia_top',
 
     // Curl
     'fiber_curl_top', 'fiber_curl_bottom',
@@ -526,6 +527,24 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
                 };
             }
 
+            // R4.5: Check if rewound bobbin already finalized in qc_entry
+            const existingInQcEntry = await client.query(
+                `SELECT bobbin_no FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
+                [bobbin_no]
+            );
+            if (existingInQcEntry.rows.length > 0) {
+                // Already finalized — do NOT copy parent MBend data again
+                await client.query("COMMIT");
+                return {
+                    success: true,
+                    is_colored: false,
+                    is_rewinding: true,
+                    copied: false,
+                    existing: true,
+                    message: "Rewound bobbin already finalized in qc_entry — skip copy."
+                };
+            }
+
             // R5: Build upsert — identity + only non-empty parent MBend values
             const upsertColumns = ['bobbin_no', 'bobbin_fid', 'product_type'];
             const upsertValues = [bobbin_no, child_fid, child_product_type];
@@ -585,9 +604,9 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             };
         }
 
-        // Step 2: Check if colored bobbin already has data in qc_entry_temp
+        // Step 2: Check if colored bobbin already has data in qc_entry
         const existingTemp = await client.query(
-            `SELECT bobbin_no FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+            `SELECT bobbin_no FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
         );
         if (existingTemp.rows.length > 0) {
@@ -640,9 +659,10 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
         const bobbin_fid = bobbinInfo.rows.length > 0 ? bobbinInfo.rows[0].fid : null;
         const product_type = bobbinInfo.rows.length > 0 ? bobbinInfo.rows[0].product_type : null;
 
-        // Step 5: Build the INSERT for qc_entry_temp with only configured fields
+        // Step 5: Build the UPSERT for qc_entry_temp with only configured fields
         const insertColumns = ['bobbin_no', 'bobbin_fid', 'product_type'];
         const insertValues = [bobbin_no, bobbin_fid, product_type];
+        const copied_fields = [];
 
         // Add only configured QC measurement parameters from parent
         for (const field of COLORED_BOBBIN_COPY_FIELDS) {
@@ -650,21 +670,33 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             if (value !== undefined && value !== null && value !== '') {
                 insertColumns.push(field);
                 insertValues.push(value);
+                copied_fields.push(field);
             }
         }
 
         const placeholders = insertValues.map((_, i) => `$${i + 1}`).join(', ');
-        await client.query(
-            `INSERT INTO qc_entry_temp (${insertColumns.join(', ')}) VALUES (${placeholders})`,
+        const updateSet = insertColumns
+            .filter(c => c !== 'bobbin_no')
+            .map(c => `${c} = EXCLUDED.${c}`)
+            .join(', ');
+
+        const upsertResult = await client.query(
+            `INSERT INTO qc_entry_temp (${insertColumns.join(', ')})
+             VALUES (${placeholders})
+             ON CONFLICT (bobbin_no) DO UPDATE SET ${updateSet}
+             RETURNING (xmax = 0) AS inserted`,
             insertValues
         );
 
         await client.query("COMMIT");
+        const inserted = upsertResult.rows[0]?.inserted === true;
         return {
             success: true,
             is_colored: true,
             copied: true,
-            message: "Colored bobbin QC parameters copied successfully."
+            action: inserted ? 'inserted' : 'updated',
+            copied_fields,
+            message: `Colored bobbin QC parameters ${inserted ? 'inserted' : 'updated'} successfully.`
         };
     } catch (error) {
         await client.query("ROLLBACK");

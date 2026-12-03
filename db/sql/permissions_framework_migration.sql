@@ -229,11 +229,6 @@ ON CONFLICT (name) DO NOTHING;
 
 -- 6c. PERMISSIVE SEED: every role gets every permission.
 --     This deliberately keeps current behaviour (nothing is blocked yet).
---     Later, tighten by deleting rows here, e.g.:
---       DELETE FROM role_permissions rp
---       USING permissions p, roles r
---       WHERE rp.permission_id = p.id AND rp.role_name = r.name
---         AND r.name <> 'admin' AND p.module = 'sap';
 INSERT INTO role_permissions (role_name, permission_id, granted_by)
 SELECT r.name, p.id, 'migration-permissive-seed'
 FROM roles r
@@ -242,6 +237,18 @@ WHERE NOT EXISTS (
     SELECT 1 FROM role_permissions rp
     WHERE rp.role_name = r.name AND rp.permission_id = p.id
 );
+
+-- 6d. SAFETY TRIM: remove admin.* and sap.* from every non-admin role.
+--     These are sensitive capabilities that must be explicitly granted.
+--     The 'admin' role bypasses all checks in code anyway so removing
+--     rows for it makes no difference, but we scope this to non-admin
+--     roles to be precise.
+DELETE FROM role_permissions rp
+USING permissions p, roles r
+WHERE rp.permission_id = p.id
+  AND rp.role_name     = r.name
+  AND r.is_admin       = FALSE
+  AND p.module         IN ('admin', 'sap');
 
 COMMIT;
 
