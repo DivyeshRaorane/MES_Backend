@@ -1,23 +1,19 @@
 import pool from '../../db/postgres.js';
 
 /**
- * Permissions framework service.
+ * Permissions framework service — Role + Department model.
  *
  * Effective permissions for a user =
- *   (permissions granted via the user's role)
- * + (per-user GRANT overrides)
- * - (per-user DENY overrides)        <- deny always wins
+ *   UNION of role_department_permissions for (role + each department)
+ *   OR fall back to role_permissions if no dept-specific bundle exists
+ *   PLUS  per-user GRANT overrides  (user_permissions granted = true)
+ *   MINUS per-user DENY  overrides  (user_permissions granted = false)
  *
- * Nothing here enforces anything. Route enforcement happens only when
- * `requirePermission()` middleware is attached to a route (see
- * middleware/permission.middleware.js). Per current instructions NO route
- * is being secured yet.
- *
- * NOTE: requires the tables from db/sql/permissions_framework_migration.sql.
- * All functions degrade gracefully (return empty) if the tables are missing,
- * so the API keeps working before the migration is run.
+ * Admin role always bypasses all checks in middleware — but we still
+ * resolve its permissions for the UI catalog display.
  */
 
+/* ── table readiness checks ── */
 const tablesReady = async (client = pool) => {
   try {
     const r = await client.query(
@@ -32,32 +28,88 @@ const tablesReady = async (client = pool) => {
   }
 };
 
+const deptTableReady = async (client = pool) => {
+  try {
+    const r = await client.query(
+      `SELECT COUNT(*) AS n
+         FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name = 'role_department_permissions'`
+    );
+    return Number(r.rows[0]?.n) === 1;
+  } catch {
+    return false;
+  }
+};
+
 /**
- * Resolve the effective permission codes for a user.
+ * Resolve effective permission codes for a user.
+ *
+ * Resolution order:
+ *  1. If role_department_permissions has ANY rows for (role + user's departments)
+ *     → use UNION of all matching dept bundles
+ *  2. Else fall back to role_permissions for the role
+ *  3. Apply user_permissions overrides on top
+ *
  * @param {string} empId
- * @returns {Promise<string[]>} permission codes (empty array when framework not migrated)
+ * @returns {Promise<string[]>}
  */
 export const getEffectivePermissions = async (empId) => {
   if (!empId) return [];
   try {
     if (!(await tablesReady())) return [];
 
-    // Role grants
-    const roleRes = await pool.query(
-      `SELECT u.role FROM users u WHERE u.emp_id = $1`,
+    /* ── 1. Get user's role + departments ── */
+    const userRes = await pool.query(
+      `SELECT u.role,
+              COALESCE(
+                array_agg(ud.department_id) FILTER (WHERE ud.department_id IS NOT NULL),
+                '{}'::int[]
+              ) AS dept_ids
+         FROM users u
+         LEFT JOIN user_departments ud ON ud.emp_id = u.emp_id
+         LEFT JOIN departments d ON d.id = ud.department_id AND d.disable = false
+        WHERE u.emp_id = $1
+        GROUP BY u.role`,
       [empId]
     );
-    const roleName = roleRes.rows[0]?.role;
+
+    if (!userRes.rows.length) return [];
+    const { role: roleName, dept_ids } = userRes.rows[0];
     if (!roleName) return [];
 
-    const grants = await pool.query(
-      `SELECT p.code
-         FROM role_permissions rp
-         JOIN permissions p ON p.id = rp.permission_id
-        WHERE rp.role_name = $1`,
-      [roleName]
-    );
+    let grantCodes = [];
 
+    /* ── 2. Try role + department bundles first ── */
+    if ((await deptTableReady()) && dept_ids.length > 0) {
+      const rdpRes = await pool.query(
+        `SELECT DISTINCT p.code
+           FROM role_department_permissions rdp
+           JOIN permissions p ON p.id = rdp.permission_id
+          WHERE rdp.role_name    = $1
+            AND rdp.department_id = ANY($2::int[])`,
+        [roleName, dept_ids]
+      );
+
+      if (rdpRes.rows.length > 0) {
+        /* dept-specific bundle found — use it */
+        grantCodes = rdpRes.rows.map(r => r.code);
+      }
+    }
+
+    /* ── 3. Fall back to role_permissions if no dept bundle found ── */
+    if (grantCodes.length === 0) {
+      const rpRes = await pool.query(
+        `SELECT p.code
+           FROM role_permissions rp
+           JOIN permissions p ON p.id = rp.permission_id
+          WHERE rp.role_name = $1`,
+        [roleName]
+      );
+      grantCodes = rpRes.rows.map(r => r.code);
+    }
+
+    /* ── 4. Apply per-user overrides ── */
     const overrides = await pool.query(
       `SELECT p.code, up.granted
          FROM user_permissions up
@@ -66,11 +118,12 @@ export const getEffectivePermissions = async (empId) => {
       [empId]
     );
 
-    const effective = new Set(grants.rows.map((r) => r.code));
+    const effective = new Set(grantCodes);
     for (const o of overrides.rows) {
       if (o.granted) effective.add(o.code);
-      else effective.delete(o.code); // explicit deny wins
+      else effective.delete(o.code);  // deny always wins
     }
+
     return [...effective];
   } catch (err) {
     console.error('getEffectivePermissions error:', err.message);
@@ -79,8 +132,7 @@ export const getEffectivePermissions = async (empId) => {
 };
 
 /**
- * Resolve the effective permissions AND the user's data scope + departments.
- * This is the payload served at GET /me/permissions and used to enrich login.
+ * Full permission context — used at login and GET /me/permissions.
  */
 export const getPermissionContext = async (empId) => {
   if (!empId) return { permissions: [], scope: 'global', departments: [] };
@@ -103,15 +155,15 @@ export const getPermissionContext = async (empId) => {
   const user = userRes.rows[0] || {};
   return {
     permissions,
-    scope: user.data_scope || 'global',
-    role: user.role || null,
-    emp_name: user.emp_name || null,
-    is_active: user.is_active ?? null,
-    departments: deptRes.rows.map((d) => ({ id: d.id, name: d.d_name })),
+    scope:      user.data_scope || 'global',
+    role:       user.role       || null,
+    emp_name:   user.emp_name   || null,
+    is_active:  user.is_active  ?? null,
+    departments: deptRes.rows.map(d => ({ id: d.id, name: d.d_name })),
   };
 };
 
-/** Full permission catalog (for the admin grant UI). */
+/** Full permission catalog. */
 export const listPermissions = async () => {
   if (!(await tablesReady())) return [];
   const r = await pool.query(
@@ -121,14 +173,14 @@ export const listPermissions = async () => {
   return r.rows;
 };
 
-/** Role names known to the framework. */
+/** All roles. */
 export const listRoles = async () => {
   if (!(await tablesReady())) return [];
   const r = await pool.query(`SELECT id, name, is_admin FROM roles ORDER BY name`);
   return r.rows;
 };
 
-/** Per-user overrides for the admin grant UI. */
+/** Per-user overrides. */
 export const getUserOverrides = async (empId) => {
   if (!(await tablesReady())) return [];
   const r = await pool.query(
@@ -141,37 +193,107 @@ export const getUserOverrides = async (empId) => {
   return r.rows;
 };
 
-/**
- * Replace a user's per-user overrides (admin action; audit-logged by caller).
- * @param {object} params { empId, overrides: [{code, granted, note}], grantedBy }
- */
+/** Replace per-user overrides. */
 export const setUserOverrides = async ({ empId, overrides = [], grantedBy }) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-
     await client.query(`DELETE FROM user_permissions WHERE emp_id = $1`, [empId]);
-
     for (const o of overrides) {
       const codeRes = await client.query(
-        `SELECT id FROM permissions WHERE code = $1`,
-        [o.code]
+        `SELECT id FROM permissions WHERE code = $1`, [o.code]
       );
       const permId = codeRes.rows[0]?.id;
-      if (!permId) continue; // unknown code — skip, don't fail the batch
-
+      if (!permId) continue;
       await client.query(
         `INSERT INTO user_permissions (emp_id, permission_id, granted, note, granted_by)
-         VALUES ($1, $2, $3, $4, $5)
+         VALUES ($1,$2,$3,$4,$5)
          ON CONFLICT (emp_id, permission_id)
          DO UPDATE SET granted = EXCLUDED.granted, note = EXCLUDED.note,
                        granted_by = EXCLUDED.granted_by`,
         [empId, permId, o.granted !== false, o.note || null, grantedBy || null]
       );
     }
-
     await client.query('COMMIT');
     return await getUserOverrides(empId);
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+/* ══════════════════════════════════════════════════════════
+   ROLE + DEPARTMENT PERMISSION BUNDLES
+══════════════════════════════════════════════════════════ */
+
+/**
+ * Get all role+department combinations that have bundles defined.
+ * Returns grouped structure for the Role Manager UI.
+ */
+export const listRoleDeptBundles = async () => {
+  if (!(await deptTableReady())) return [];
+  const r = await pool.query(
+    `SELECT rdp.role_name, rdp.department_id, d.d_name AS dept_name,
+            COUNT(rdp.permission_id) AS permission_count
+       FROM role_department_permissions rdp
+       JOIN departments d ON d.id = rdp.department_id
+      GROUP BY rdp.role_name, rdp.department_id, d.d_name
+      ORDER BY rdp.role_name, d.d_name`
+  );
+  return r.rows;
+};
+
+/**
+ * Get permission codes for a specific role + department combination.
+ */
+export const getRoleDeptPermissions = async (roleName, departmentId) => {
+  if (!(await deptTableReady())) return [];
+  const r = await pool.query(
+    `SELECT p.code
+       FROM role_department_permissions rdp
+       JOIN permissions p ON p.id = rdp.permission_id
+      WHERE rdp.role_name     = $1
+        AND rdp.department_id = $2`,
+    [roleName, Number(departmentId)]
+  );
+  return r.rows.map(row => row.code);
+};
+
+/**
+ * Replace the permission bundle for a role + department combination.
+ * Audit-logged by the caller.
+ */
+export const setRoleDeptPermissions = async ({ roleName, departmentId, permissions = [], grantedBy }) => {
+  if (!(await deptTableReady())) throw new Error('role_department_permissions table not found — run migration');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    /* remove old bundle for this role+dept */
+    await client.query(
+      `DELETE FROM role_department_permissions
+        WHERE role_name = $1 AND department_id = $2`,
+      [roleName, Number(departmentId)]
+    );
+
+    /* insert new bundle */
+    for (const code of [...new Set(permissions)]) {
+      const p = await client.query(`SELECT id FROM permissions WHERE code = $1`, [code]);
+      if (!p.rows[0]) continue;
+      await client.query(
+        `INSERT INTO role_department_permissions
+           (role_name, department_id, permission_id, granted_by)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (role_name, department_id, permission_id) DO NOTHING`,
+        [roleName, Number(departmentId), p.rows[0].id, grantedBy || null]
+      );
+    }
+
+    await client.query('COMMIT');
+    return await getRoleDeptPermissions(roleName, departmentId);
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;

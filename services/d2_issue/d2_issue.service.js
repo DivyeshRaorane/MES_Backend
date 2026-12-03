@@ -225,3 +225,202 @@ export const submitD2IssueS = async (payload) => {
         client.release();
     }
 };
+
+// ═══════════════════════════════════════════════════════════════
+// D2 LATE ENTRY - Add bobbins to running batch
+// ═══════════════════════════════════════════════════════════════
+
+export const getRunningBatchesForLateEntryS = async () => {
+    const query = `
+        SELECT 
+            i.d2_batch_id,
+            i.chamber,
+            i.start_operator,
+            i.d2_start_date,
+            i.d2_start_time,
+            COUNT(DISTINCT i.bobbin_no) as total_bobbins,
+            g.gas_issue_date,
+            g.gas_issue_time,
+            g.gas_concentration,
+            g.created_at as gas_entry_time
+        FROM d2_issue i
+        INNER JOIN d2_gas_entry g ON g.d2_batch_id = i.d2_batch_id
+        WHERE i.d2_end_date IS NULL
+          AND i.d2_end_time IS NULL
+        GROUP BY 
+            i.d2_batch_id, 
+            i.chamber, 
+            i.start_operator,
+            i.d2_start_date, 
+            i.d2_start_time, 
+            g.gas_issue_date,
+            g.gas_issue_time,
+            g.gas_concentration,
+            g.created_at
+        ORDER BY i.chamber, i.d2_batch_id;
+    `;
+
+    const result = await pool.query(query);
+    return result.rows;
+};
+
+export const getBatchDetailsS = async (d2_batch_id) => {
+    const query = `
+        SELECT 
+            i.bobbin_no,
+            i.bobbin_fid,
+            i.for_h2,
+            i.d2_type,
+            i.created_at,
+            i.logged_in_user,
+            b.fiber_type,
+            b.fiber_color,
+            q.temp_grade,
+            q.final_grade
+        FROM d2_issue i
+        LEFT JOIN bobbin_entries b ON b.bobbin_no = i.bobbin_no
+        LEFT JOIN qc_entry_temp q ON q.bobbin_no = i.bobbin_no
+        WHERE i.d2_batch_id = $1
+        ORDER BY i.created_at ASC;
+    `;
+
+    const result = await pool.query(query, [d2_batch_id]);
+    return result.rows;
+};
+
+export const addBobbinsToRunningBatchS = async (payload, logged_in_user) => {
+    const { d2_batch_id, chamber, bobbins } = payload;
+
+    if (!d2_batch_id) {
+        throw new Error("d2_batch_id is required.");
+    }
+    if (!Array.isArray(bobbins) || bobbins.length === 0) {
+        throw new Error("At least one bobbin is required.");
+    }
+
+    // Step 1: Validate batch is still running and has gas entry
+    const batchCheck = await pool.query(`
+        SELECT 
+            i.d2_batch_id, 
+            i.start_operator, 
+            i.d2_start_date, 
+            i.d2_start_time,
+            i.d2_type,
+            g.d2_gas_id
+        FROM d2_issue i
+        INNER JOIN d2_gas_entry g ON g.d2_batch_id = i.d2_batch_id
+        WHERE i.d2_batch_id = $1 
+          AND i.d2_end_date IS NULL 
+          AND i.d2_end_time IS NULL
+        LIMIT 1
+    `, [d2_batch_id]);
+
+    if (batchCheck.rows.length === 0) {
+        throw new Error("Batch not found, already completed, or gas entry not done yet.");
+    }
+
+    const batch = batchCheck.rows[0];
+    const client = await pool.connect();
+
+    try {
+        await client.query("BEGIN");
+
+        for (const bobbin of bobbins) {
+            // Check duplicate in batch
+            const dupCheck = await client.query(
+                `SELECT 1 FROM d2_issue WHERE d2_batch_id = $1 AND bobbin_no = $2`,
+                [d2_batch_id, bobbin.bobbin_no]
+            );
+
+            if (dupCheck.rows.length > 0) {
+                throw new Error(`Bobbin ${bobbin.bobbin_no} already exists in this batch.`);
+            }
+
+            // Insert into d2_issue (SAME batch_id, SAME start info)
+            await client.query(`
+                INSERT INTO d2_issue (
+                    d2_batch_id, 
+                    start_operator, 
+                    d2_start_date, 
+                    d2_start_time,
+                    bobbin_fid, 
+                    bobbin_no, 
+                    chamber, 
+                    d2_type, 
+                    for_h2, 
+                    logged_in_user
+                )
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            `, [
+                d2_batch_id,              // SAME batch_id
+                batch.start_operator,     // SAME operator
+                batch.d2_start_date,      // SAME start date
+                batch.d2_start_time,      // SAME start time
+                bobbin.bobbin_fid,        // NEW bobbin
+                bobbin.bobbin_no,         // NEW bobbin
+                chamber,
+                bobbin.d2_type || batch.d2_type,  // Use bobbin d2_type or batch default
+                bobbin.for_h2 || false,
+                logged_in_user            // Current user (audit)
+            ]);
+
+            // Update bobbin_entries
+            await client.query(`
+                UPDATE bobbin_entries 
+                SET d2_issue = true, d2_batch_id = $1 
+                WHERE bobbin_no = $2
+            `, [d2_batch_id, bobbin.bobbin_no]);
+
+            // Create stock transfer transaction
+            const beResult = await client.query(
+                `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
+                [bobbin.bobbin_no]
+            );
+            const beRow = beResult.rows[0] || {};
+            const material_code = `SMF${(beRow.product_type || "").toString().trim()}`;
+
+            await client.query(`
+                INSERT INTO transactions (
+                    type, comp_material_code, plant, s_location, comp_batch,
+                    receiving_plant, receiving_s_location, comp_quantity, uom,
+                    ud_type, ud_required, status, created_at
+                )
+                VALUES ('LTL',$1,$2,$3,$4,$5,$6,$7,$8,$9,false,false,current_timestamp)
+            `, [
+                material_code,           // SMF + product_type
+                1200,                    // plant
+                1207,                    // s_location
+                bobbin.bobbin_no,        // comp_batch
+                1200,                    // receiving_plant
+                "D2N2",                  // receiving_s_location
+                beRow.fiber_length,      // comp_quantity
+                "KM",                    // uom
+                "UD2"                    // ud_type
+            ]);
+        }
+
+        // Update total bobbin count in d2_gas_entry
+        await client.query(`
+            UPDATE d2_gas_entry 
+            SET total_bobbins = (
+                SELECT COUNT(*) FROM d2_issue WHERE d2_batch_id = $1
+            )
+            WHERE d2_batch_id = $1
+        `, [d2_batch_id]);
+
+        await client.query("COMMIT");
+
+        return {
+            success: true,
+            message: `${bobbins.length} bobbin(s) added to batch ${d2_batch_id}`,
+            d2_batch_id,
+            bobbins_added: bobbins.length
+        };
+
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+    } finally {
+        client.release();
+    }
+};

@@ -15,6 +15,7 @@ import drawTowerRoutes from "./routes/postgress/draw_tower.routes.js"
 import dashboardDrawRoutes from "./routes/postgress/dashboard_draw.routes.js"
 import dashboardPtRoutes from "./routes/postgress/dashboard_pt.routes.js"
 import dashboardQcRoutes from "./routes/postgress/dashboard_qc.routes.js"
+import dashboardFgRoutes from "./routes/postgress/dashboard_fg.routes.js"
 import preformAllocationRoutes from "./routes/postgress/preform_allocation.routes.js"
 import drawEntryRoutes from "./routes/postgress/draw_entry.routes.js"
 import towerDataRoutes from "./routes/sql/tower_data.routes.js"
@@ -44,6 +45,7 @@ import qcEntryRoutes from "./routes/postgress/qc_entry.routes.js"
 import adminUserRoutes from "./routes/postgress/admin_user.routes.js";
 import meRoutes from "./routes/postgress/me.routes.js";
 import adminPermissionsRoutes from "./routes/postgress/admin_permissions.routes.js";
+import adminRoleDeptPermissionsRoutes from "./routes/postgress/admin_role_dept_permissions.routes.js";
 import adminDrawMgmtRoutes from "./routes/postgress/admin_draw_management.routes.js"
 import adminShiftRoutes from "./routes/postgress/admin_shift.routes.js"
 import adminGradeRoutes from "./routes/postgress/admin_grade.routes.js"
@@ -170,6 +172,7 @@ app.use("/api", drawTowerRoutes)
 app.use("/api", dashboardDrawRoutes)
 app.use("/api", dashboardPtRoutes)
 app.use("/api", dashboardQcRoutes)
+app.use("/api", dashboardFgRoutes)
 app.use("/api", preformAllocationRoutes)
 app.use("/api", drawEntryRoutes)
 app.use("/api", shiftRoutes)
@@ -199,6 +202,7 @@ app.use("/api", qcEntryRoutes)
 app.use("/api", adminUserRoutes)
 app.use("/api", meRoutes)
 app.use("/api", adminPermissionsRoutes)
+app.use("/api", adminRoleDeptPermissionsRoutes)
 app.use("/api", adminDrawMgmtRoutes)
 app.use("/api", adminShiftRoutes)
 app.use("/api", adminGradeRoutes)
