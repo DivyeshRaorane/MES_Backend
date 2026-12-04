@@ -1,104 +1,163 @@
 import pool from "../../db/postgres.js";
 import { insertSapTransaction } from "../sap_integrate/sap_transaction/sap_transaction_insert.service.js";
 
-export const scanForRewindingS = async (bobbin_no) => {
-    
-    // Step 1: Check if fg_rewind already exists
-    let fgRewind = (await pool.query(`SELECT * FROM fg_rewind WHERE bobbin_no = $1 LIMIT 1`, [bobbin_no])).rows[0];
-console.log("🔥 fgRewind query completed:", fgRewind);
-    // If exists, check if already done
-    if (fgRewind && fgRewind.is_rew_done === true) {
-        return { success: false, message: "Rewinding has already been completed for this bobbin." };
-    }
+/** A rule was not met: nothing was changed. The controller answers 400. */
+const validationError = (message) => {
+    const err = new Error(message);
+    err.code = "VALIDATION";
+    return err;
+};
 
+const round3 = (v) => Number(Number(v).toFixed(3));
+
+/**
+ * Serializes everything that creates the fg_rewind row of a bobbin (this scan,
+ * and the QC flaw-rewind in qc_entry.service.js use the same key), so two
+ * requests at the same time can never create two fg_rewind rows.
+ * Released automatically at COMMIT / ROLLBACK.
+ */
+export const lockFgRewindKey = (client, bobbinNo) =>
+    client.query(`SELECT pg_advisory_xact_lock(hashtext('fg_rewind:' || $1))`, [bobbinNo]);
+
+/**
+ * Parse one "Cut from ..." part of a QC / FG / PT remark into an instruction.
+ * Formats written by the screens:
+ *   Cut from 10 km to 20 km (h1310)           FG rejection / QC
+ *   Cut from 10 km to 20 km                   no remark
+ *   Cut from 10 km to 20(remark:)             QC grade remark
+ *   Cut from  38.4 km to 39.0 ("Flaw Missed") PT (double space, quotes)
+ */
+const CUT_RE = /Cut\s+from\s+([\d.]+)\s*(?:km)?\s+to\s+([\d.]+)\s*(?:km)?\s*(?:\(([^)]*)\))?/i;
+export const parseCutInstruction = (part) => {
+    const m = String(part || "").match(CUT_RE);
+    if (!m) return null;
+    const p1 = Number(m[1]);
+    const p2 = Number(m[2]);
+    if (!Number.isFinite(p1) || !Number.isFinite(p2)) return null;
+    const instruction = (m[3] || "")
+        .replace(/["“”]/g, "")
+        .replace(/:\s*$/, "")
+        .trim();
+    return { p1, p2, instruction: instruction || null };
+};
+
+export const scanForRewindingS = async (bobbin_no) => {
+    const bobbinNo = String(bobbin_no || "").trim();
+    if (!bobbinNo) return { success: false, message: "Bobbin No is required." };
+
+    let fgRewind;
     let remark = null;
 
-    // Step 2: If NOT exists → create it
-    if (!fgRewind) {
-        const bobbin = (await pool.query(`SELECT * FROM bobbin_entries WHERE bobbin_no = $1`, [bobbin_no])).rows[0];
-        if (!bobbin) {
-            return { success: false, message: "Bobbin not found." };
+    // Create the rewind record (first scan) in one transaction, under the
+    // fg_rewind lock of this bobbin.
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await lockFgRewindKey(client, bobbinNo);
+
+        const existing = (await client.query(
+            `SELECT * FROM fg_rewind WHERE bobbin_no = $1 ORDER BY fg_rewind_id`,
+            [bobbinNo]
+        )).rows;
+        if (existing.length > 1) {
+            await client.query("ROLLBACK");
+            return {
+                success: false,
+                message: `This bobbin has ${existing.length} rewinding records. Please contact admin to fix the data.`,
+            };
+        }
+        fgRewind = existing[0];
+
+        if (fgRewind && fgRewind.is_rew_done === true) {
+            await client.query("ROLLBACK");
+            return { success: false, message: "Rewinding has already been completed for this bobbin." };
         }
 
-
-
-        // Check final_grade = REW from qc_entry (or qc_entry_temp)
-        let finalGrade = null;
-        const qcEntry = (await pool.query(`SELECT final_grade, remark FROM qc_entry WHERE bobbin_no = $1`, [bobbin_no])).rows[0];
-        if (qcEntry?.final_grade) {
-            finalGrade = qcEntry.final_grade;
-            remark = qcEntry.remark;
-            console.log("remark:", qcEntry)
-        } else {
-            const qcTemp = (await pool.query(`SELECT final_grade, remark FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no])).rows[0];
-            if (qcTemp?.final_grade) {
-                finalGrade = qcTemp.final_grade;
-                remark = qcTemp.remark;
+        if (!fgRewind) {
+            const bobbin = (await client.query(`SELECT * FROM bobbin_entries WHERE bobbin_no = $1`, [bobbinNo])).rows[0];
+            if (!bobbin) {
+                await client.query("ROLLBACK");
+                return { success: false, message: "Bobbin not found." };
             }
-        }
 
-        if (finalGrade !== 'REW') {
-            return { success: false, message: "This bobbin is not marked for rewinding." };
-        }
+            // final_grade = REW from qc_entry (or qc_entry_temp)
+            let finalGrade = null;
+            const qcEntry = (await client.query(`SELECT final_grade, remark FROM qc_entry WHERE bobbin_no = $1`, [bobbinNo])).rows[0];
+            if (qcEntry?.final_grade) {
+                finalGrade = qcEntry.final_grade;
+                remark = qcEntry.remark;
+            } else {
+                const qcTemp = (await client.query(`SELECT final_grade, remark FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbinNo])).rows[0];
+                if (qcTemp?.final_grade) {
+                    finalGrade = qcTemp.final_grade;
+                    remark = qcTemp.remark;
+                }
+            }
 
-        // Determine rewinding_type
-        const rewType = remark && remark.includes('Cut from') ? 'CUT' : 'REWINDING';
+            if (finalGrade !== "REW") {
+                await client.query("ROLLBACK");
+                return { success: false, message: "This bobbin is not marked for rewinding." };
+            }
 
-        // Insert fg_rewind
-        const insertResult = await pool.query(
-            `INSERT INTO fg_rewind (bobbin_no, bobbin_fid, total_length, balance_length, rewinding_type, last_child_fid, count)
-             VALUES ($1, $2, $3, $3, $4, NULL, 0) RETURNING *`,
-            [bobbin_no, bobbin.fid, bobbin.fiber_length, rewType]
-        );
-        fgRewind = insertResult.rows[0];
+            const rewType = remark && /Cut\s+from/i.test(remark) ? "CUT" : "REWINDING";
 
-        // Parse remark into rewind_instr rows (if CUT)
-        if (remark && rewType === 'CUT') {
-            const parts = remark.split(',').map(s => s.trim()).filter(Boolean);
-            for (const part of parts) {
-                const match = part.match(
-    /Cut from ([\d.]+) km to ([\d.]+)\s*\(([^)]+)\)/i
-);
-                if (match) {
-                    await pool.query(
-                        `INSERT INTO rewind_instr (bobbin_no, p1, p2, instruction, is_done, logged_in_user)
-                         VALUES ($1, $2, $3, $4, FALSE, 'system')`,
-                        [bobbin_no, match[1], match[2], match[3]]
-                    );
+            fgRewind = (await client.query(
+                `INSERT INTO fg_rewind (bobbin_no, bobbin_fid, total_length, balance_length, rewinding_type, last_child_fid, count)
+                 VALUES ($1, $2, $3, $3, $4, NULL, 0) RETURNING *`,
+                [bobbinNo, bobbin.fid, bobbin.fiber_length, rewType]
+            )).rows[0];
+
+            // remark -> rewind_instr rows (CUT)
+            if (remark && rewType === "CUT") {
+                const parts = remark.split(",").map((s) => s.trim()).filter(Boolean);
+                for (const part of parts) {
+                    const cut = parseCutInstruction(part);
+                    if (cut) {
+                        await client.query(
+                            `INSERT INTO rewind_instr (bobbin_no, p1, p2, instruction, is_done, logged_in_user)
+                             VALUES ($1, $2, $3, $4, FALSE, 'system')`,
+                            [bobbinNo, cut.p1, cut.p2, cut.instruction]
+                        );
+                    }
                 }
             }
         }
-    } else {
-        // fg_rewind exists — get remark for reference
-        const qcEntry = (await pool.query(`SELECT remark FROM qc_entry WHERE bobbin_no = $1`, [bobbin_no])).rows[0];
+
+        await client.query("COMMIT");
+    } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+
+    // remark for reference (existing record)
+    if (remark === null) {
+        const qcEntry = (await pool.query(`SELECT remark FROM qc_entry WHERE bobbin_no = $1`, [bobbinNo])).rows[0];
         if (qcEntry?.remark) remark = qcEntry.remark;
         else {
-            const qcTemp = (await pool.query(`SELECT remark FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no])).rows[0];
+            const qcTemp = (await pool.query(`SELECT remark FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbinNo])).rows[0];
             if (qcTemp?.remark) remark = qcTemp.remark;
         }
     }
 
-    // Step 3: Get instructions (only pending)
     const instructions = (await pool.query(
         `SELECT * FROM rewind_instr WHERE bobbin_no = $1 AND is_done = FALSE ORDER BY rewind_instr_id ASC`,
-        [bobbin_no]
+        [bobbinNo]
     )).rows;
 
-    // Step 4: Get history
     const history = (await pool.query(
         `SELECT * FROM rewinding_entry WHERE parent_bobbin_no = $1 ORDER BY created_at ASC`,
-        [bobbin_no]
+        [bobbinNo]
     )).rows;
 
-    // Step 5: Get bobbin info
     const bobbin = (await pool.query(
         `SELECT bobbin_no, fid, fiber_length, fiber_color, fiber_type, spool_id, spool_fid,
                 preform_id, tower_no, product_type, preform_type, operator
          FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
-        [bobbin_no]
+        [bobbinNo]
     )).rows[0];
 
-    // Step 6: Return response
     return {
         success: true,
         data: {
@@ -110,11 +169,11 @@ console.log("🔥 fgRewind query completed:", fgRewind);
                 balance_length: fgRewind.balance_length,
                 rewinding_type: fgRewind.rewinding_type,
                 last_child_fid: fgRewind.last_child_fid,
-                count: fgRewind.count
+                count: fgRewind.count,
             },
             instructions,
-            history
-        }
+            history,
+        },
     };
 };
 
@@ -122,170 +181,200 @@ console.log("🔥 fgRewind query completed:", fgRewind);
 // the remaining length is automatically scrapped so the bobbin is fully closed.
 const AUTO_SCRAP_THRESHOLD = 2.1;
 
+/**
+ * Next child FID: parent FID + 'A' for the first child, then the last child's
+ * letter + 1 (same rule the rewinding screen shows).
+ */
+const nextChildFid = (parentFid, lastChildFid, count) => {
+    if (!lastChildFid || Number(count) === 0) return `${parentFid}A`;
+    const lastChar = lastChildFid.slice(-1).toUpperCase();
+    if (lastChar < "A" || lastChar > "Y") {
+        throw validationError(
+            `No next FID letter after ${lastChildFid}. A parent can have at most 26 child bobbins (A to Z).`
+        );
+    }
+    return lastChildFid.slice(0, -1) + String.fromCharCode(lastChar.charCodeAt(0) + 1);
+};
+
 export const saveRewindingS = async (payload) => {
-    
+    const {
+        bobbin_no, parent_bobbin_no, fiber_length, is_scrap,
+        generated_fid, machine_no, rew_reason, rew_type,
+        bobbin_type, operator, bobbin_color, remark,
+        selected_instructions, logged_in_user
+    } = payload || {};
+
+    // ── input checks (nothing is touched yet) ──
+    const isScrap = is_scrap === true || String(is_scrap).toLowerCase() === "true";
+    const childBobbinNo = isScrap ? "" : String(bobbin_no || "").trim().toUpperCase();
+    const trackBobbin = String(parent_bobbin_no || "").trim() || (isScrap ? String(bobbin_no || "").trim() : "");
+
+    if (!trackBobbin) throw validationError("Parent bobbin no is required.");
+    if (!isScrap) {
+        if (!childBobbinNo) throw validationError("Bobbin No is required for a rewinding entry (only a scrap has none).");
+        if (childBobbinNo.length > 20) throw validationError("Bobbin No must be at most 20 characters.");
+        if (childBobbinNo === trackBobbin.toUpperCase()) {
+            throw validationError("The new bobbin no cannot be the same as the parent bobbin no.");
+        }
+    }
+
+    const lengthNum = Number(fiber_length);
+    if (fiber_length === "" || fiber_length === null || fiber_length === undefined || !Number.isFinite(lengthNum)) {
+        throw validationError("Rewind length must be a number.");
+    }
+    const length = round3(lengthNum);
+    if (length <= 0) throw validationError("Rewind length must be greater than 0.");
+
+    const instrIds = Array.isArray(selected_instructions)
+        ? selected_instructions.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+
     const client = await pool.connect();
 
     try {
         await client.query("BEGIN");
 
-        const {
-            bobbin_no, parent_bobbin_no, fiber_length, is_scrap,
-            generated_fid, machine_no, rew_reason, rew_type,
-            bobbin_type, operator, bobbin_color, remark,
-            selected_instructions, logged_in_user
-        } = payload;
-
-        const trackBobbin = parent_bobbin_no || bobbin_no;
-
-        // Step 1: Validate balance from fg_rewind
+        // Step 1: lock the parent's rewind record (no other entry on it meanwhile)
         const fgResult = await client.query(
-            `SELECT balance_length, is_rew_done FROM fg_rewind WHERE bobbin_no = $1 LIMIT 1`,
+            `SELECT fg_rewind_id, bobbin_fid, balance_length, is_rew_done, last_child_fid, count
+               FROM fg_rewind
+              WHERE bobbin_no = $1
+              FOR UPDATE`,
             [trackBobbin]
         );
 
         if (fgResult.rows.length === 0) {
-            throw new Error("Rewinding request not found.");
+            throw validationError("Rewinding request not found.");
         }
-
-        if (fgResult.rows[0].is_rew_done === true) {
-            throw new Error("Rewinding has already been completed for this bobbin.");
-        }
-
-        const available = Number(fgResult.rows[0].balance_length) || 0;
-
-        if (available <= 0) {
-            throw new Error("Balance length is already 0. No further rewinding allowed.");
-        }
-
-        let remaining = available - Number(fiber_length || 0);
-
-        if (remaining < 0) {
-            throw new Error("Entered length exceeds available balance length.");
-        }
-
-        // Step 2: Validate FID uniqueness
-        const hasNewFid = generated_fid && generated_fid.trim() !== '';
-        if (hasNewFid) {
-            const fidCheck = await client.query(
-                `SELECT fid FROM bobbin_entries WHERE fid = $1`,
-                [generated_fid]
+        if (fgResult.rows.length > 1) {
+            throw validationError(
+                `This bobbin has ${fgResult.rows.length} rewinding records. Please contact admin to fix the data.`
             );
-            if (fidCheck.rows.length > 0) {
-                throw new Error("Generated FID already exists.");
-            }
+        }
+        const rew = fgResult.rows[0];
+
+        if (rew.is_rew_done === true) {
+            throw validationError("Rewinding has already been completed for this bobbin.");
         }
 
-        // Step 3: Insert rewinding_entry
+        const available = round3(Number(rew.balance_length) || 0);
+        if (available <= 0) {
+            throw validationError("Balance length is already 0. No further rewinding allowed.");
+        }
+
+        let remaining = round3(available - length);
+        if (remaining < 0) {
+            throw validationError(`Entered length (${length} km) exceeds available balance length (${available} km).`);
+        }
+
+        // Step 2: parent data (also needed for the SAP material code)
+        const parentData = await client.query(
+            `SELECT fid, spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
+                    product_type, pt_machine_no, fiber_color, drawn_length, drawn_date, pt_date,
+                    preform_vendor_id, is_d2
+               FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+            [trackBobbin]
+        );
+        const parent = parentData.rows[0] || null;
+
+        // Step 3: good entry -> FID made here (under the lock), checks on the child
+        let newFid = null;
+        if (!isScrap) {
+            if (!parent) throw validationError(`Parent bobbin ${trackBobbin} not found in bobbin entries.`);
+
+            const parentFid = String(rew.bobbin_fid || parent.fid || "").trim();
+            if (!parentFid) throw validationError("Parent FID not found. Cannot generate the new FID.");
+
+            newFid = nextChildFid(parentFid, rew.last_child_fid, rew.count);
+
+            // the screen shows the FID it expects: if it differs, the screen is stale
+            const screenFid = String(generated_fid || "").trim();
+            if (screenFid && screenFid !== newFid) {
+                throw validationError(
+                    `Another entry was saved for this bobbin meanwhile (next FID is ${newFid}, not ${screenFid}). ` +
+                        `Please scan the bobbin again.`
+                );
+            }
+
+            const fidCheck = await client.query(`SELECT 1 FROM bobbin_entries WHERE fid = $1 LIMIT 1`, [newFid]);
+            if (fidCheck.rows.length > 0) throw validationError(`FID ${newFid} already exists.`);
+
+            const dupCheck = await client.query(`SELECT 1 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`, [childBobbinNo]);
+            if (dupCheck.rows.length > 0) throw validationError("This bobbin_no already exists in bobbin entries.");
+        }
+
+        // Step 4: rewinding_entry (a scrap has no bobbin_no and no FID)
         await client.query(
             `INSERT INTO rewinding_entry (
                 parent_bobbin_no, bobbin_no, fiber_length, is_scrap, fid,
                 machine_no, rew_reason, rew_type, bobbin_type, operator,
                 bobbin_colour, remark, logged_in_user
             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-            [trackBobbin, bobbin_no, fiber_length, is_scrap || false,
-             generated_fid || null, machine_no, rew_reason, rew_type,
+            [trackBobbin, childBobbinNo, length, isScrap,
+             newFid, machine_no, rew_reason, rew_type,
              bobbin_type, operator, bobbin_color, remark, logged_in_user]
         );
 
-        // Step 4: Update fg_rewind
+        // Step 5: fg_rewind
         const isDone = remaining <= 0;
-
-        if (hasNewFid) {
+        if (!isScrap) {
             await client.query(
                 `UPDATE fg_rewind SET
                     balance_length = balance_length - $2,
                     count = count + 1,
                     last_child_fid = $3,
                     is_rew_done = $4
-                 WHERE bobbin_no = $1`,
-                [trackBobbin, fiber_length, generated_fid, isDone]
+                 WHERE fg_rewind_id = $1`,
+                [rew.fg_rewind_id, length, newFid, isDone]
             );
         } else {
-            // Scrap — just deduct balance
             await client.query(
-                `UPDATE fg_rewind SET balance_length = balance_length - $2, is_rew_done = $3 WHERE bobbin_no = $1`,
-                [trackBobbin, fiber_length, isDone]
+                `UPDATE fg_rewind SET balance_length = balance_length - $2, is_rew_done = $3 WHERE fg_rewind_id = $1`,
+                [rew.fg_rewind_id, length, isDone]
             );
         }
 
-        // If done, also update qc_entry and qc_entry_temp
         if (isDone) {
+            await client.query(`UPDATE qc_entry SET is_rew_done = true WHERE bobbin_no = $1`, [trackBobbin]);
+            await client.query(`UPDATE qc_entry_temp SET is_rew_done = true WHERE bobbin_no = $1`, [trackBobbin]);
+        }
+
+        // Step 6: child bobbin
+        if (!isScrap) {
             await client.query(
-                `UPDATE qc_entry SET is_rew_done = true WHERE bobbin_no = $1`,
-                [trackBobbin]
-            );
-            await client.query(
-                `UPDATE qc_entry_temp SET is_rew_done = true WHERE bobbin_no = $1`,
-                [trackBobbin]
+                `INSERT INTO bobbin_entries (
+                    bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
+                    spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date,preform_vendor_id, is_d2
+                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+                [
+                    childBobbinNo, newFid, length,
+                    parent.fiber_color, operator, logged_in_user,
+                    parent.spool_id, parent.tower_no, parent.preform_id,
+                    parent.fiber_type, parent.spool_fid, parent.preform_type,
+                    parent.product_type, parent.pt_machine_no,
+                    parent.drawn_length, parent.drawn_date, parent.pt_date, parent.preform_vendor_id,
+                    parent.is_d2 || false
+                ]
             );
         }
 
-        // Step 5: If FID generated, insert child bobbin into bobbin_entries
-        if (hasNewFid) {
-            // Duplicate check
-            const dupCheck = await client.query(
-                `SELECT COUNT(*) as count FROM bobbin_entries WHERE bobbin_no = $1`,
-                [bobbin_no]
-            );
-            if (Number(dupCheck.rows[0].count) > 0) {
-                throw new Error("This bobbin_no already exists in bobbin entries.");
-            }
-
-            // Get parent data
-            const parentData = await client.query(
-                `SELECT spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                        product_type, pt_machine_no, fiber_color, drawn_length, drawn_date, pt_date,preform_vendor_id, is_d2
-                 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
-                [trackBobbin]
-            );
-
-            if (parentData.rows.length > 0) {
-                const parent = parentData.rows[0];
-                await client.query(
-                    `INSERT INTO bobbin_entries (
-                        bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
-                        spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                        product_type, pt_machine_no, drawn_length, drawn_date, pt_date,preform_vendor_id, is_d2
-                    ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-                    [
-                        bobbin_no, generated_fid, Number(fiber_length),
-                        parent.fiber_color, operator, logged_in_user,
-                        parent.spool_id, parent.tower_no, parent.preform_id,
-                        parent.fiber_type, parent.spool_fid, parent.preform_type,
-                        parent.product_type, parent.pt_machine_no,
-                        parent.drawn_length, parent.drawn_date, parent.pt_date, parent.preform_vendor_id,
-                        parent.is_d2 || false
-                    ]
-                );
-            }
-        }
-
-        // Step 6: Mark selected instructions as done
-        if (selected_instructions && selected_instructions.length > 0) {
+        // Step 7: selected instructions done (only this parent's)
+        if (instrIds.length > 0) {
             await client.query(
-                `UPDATE rewind_instr SET is_done = TRUE WHERE rewind_instr_id = ANY($1)`,
-                [selected_instructions]
+                `UPDATE rewind_instr SET is_done = TRUE WHERE rewind_instr_id = ANY($1::int[]) AND bobbin_no = $2`,
+                [instrIds, trackBobbin]
             );
         }
 
         //-------------------------
         // SAP Transaction Insert (FG + component)
-        //   generated_fid present -> fg = good  (type FG)
-        //   generated_fid absent  -> fg = scrap (type SCRAP, skips process-order lookup)
-        //   fg_batch   = bobbin_no    (the rewound FG bobbin)
-        //   comp_batch = trackBobbin  (the component consumed = parent bobbin)
+        //   good entry -> fg = good  (type FG):    fg_batch = child,  comp_batch = parent
+        //   scrap      -> fg = scrap (type SCRAP): fg_batch = parent, comp_batch = parent
+        // Material code (FG and component) = "SMF" + parent's product_type.
         // Reuses the SAME client so it stays in this transaction.
         //-------------------------
-
-        // Resolve the material code from bobbin_entries via the parent's product_type.
-        //   Both FG and component material code = "SMF" + product_type.
-        const sapProductResult = await client.query(
-            `SELECT product_type FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
-            [trackBobbin]
-        );
-        const sapProductType = sapProductResult.rows[0]?.product_type || null;
-
+        const sapProductType = parent?.product_type || null;
         let sapFgMaterialCode = null;
         let sapCompMaterialCode = null;
         if (sapProductType) {
@@ -294,98 +383,73 @@ export const saveRewindingS = async (payload) => {
             sapCompMaterialCode = sapMaterialCode;
         }
 
-        const sapConfQty = fiber_length === "" ? null : Number(fiber_length);
-
-        const sap_data = {
-            fg: hasNewFid ? "good" : "scrap",
+        await insertSapTransaction({
+            fg: isScrap ? "scrap" : "good",
             operation: 10,
-            conf_qty: sapConfQty,
-            fg_batch: hasNewFid ? (bobbin_no || null) : (trackBobbin || null),
+            conf_qty: length,
+            fg_batch: isScrap ? trackBobbin : childBobbinNo,
             fg_material_code: sapFgMaterialCode,
             comp_material_code: sapCompMaterialCode,
             plant: 1200,
             s_location: 1207,
-            comp_batch: trackBobbin || null,
-            comp_quantity: sapConfQty,
+            comp_batch: trackBobbin,
+            comp_quantity: length,
             ud_required: true,
             order_type: "ZOFR"
-        };
-
-        await insertSapTransaction(sap_data, client);
+        }, client);
 
         //-------------------------
-        // Auto-scrap leftover balance
-        //   After the real entry above, if a positive balance remains that is
-        //   <= AUTO_SCRAP_THRESHOLD (2.1 KM), scrap it automatically so the
-        //   bobbin is fully closed. This runs on the SAME client / transaction.
-        //   Mirrors the manual scrap path: rewinding_entry (is_scrap = true),
-        //   zero out fg_rewind, mark is_rew_done, cascade to qc tables, and a
-        //   SCRAP SAP transaction.
+        // Auto-scrap leftover balance (<= AUTO_SCRAP_THRESHOLD km) so the parent
+        // is fully closed. Same as a manual scrap: no bobbin_no, no FID.
         //-------------------------
         if (remaining > 0 && remaining <= AUTO_SCRAP_THRESHOLD) {
             const autoScrapLength = remaining;
 
-            // rewinding_entry (scrap, no FID generated)
             await client.query(
                 `INSERT INTO rewinding_entry (
                     parent_bobbin_no, bobbin_no, fiber_length, is_scrap, fid,
                     machine_no, rew_reason, rew_type, bobbin_type, operator,
                     bobbin_colour, remark, logged_in_user
                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-                [trackBobbin, bobbin_no, autoScrapLength, true,
+                [trackBobbin, "", autoScrapLength, true,
                  null, machine_no, rew_reason, rew_type,
                  bobbin_type, operator, bobbin_color,
                  `Auto scrap of leftover balance (<= ${AUTO_SCRAP_THRESHOLD} KM)`,
                  logged_in_user]
             );
 
-            // Zero out balance and close the rewind
             await client.query(
-                `UPDATE fg_rewind SET balance_length = balance_length - $2, is_rew_done = true WHERE bobbin_no = $1`,
-                [trackBobbin, autoScrapLength]
+                `UPDATE fg_rewind SET balance_length = balance_length - $2, is_rew_done = true WHERE fg_rewind_id = $1`,
+                [rew.fg_rewind_id, autoScrapLength]
             );
 
-            // Cascade completion to qc tables
-            await client.query(
-                `UPDATE qc_entry SET is_rew_done = true WHERE bobbin_no = $1`,
-                [trackBobbin]
-            );
-            await client.query(
-                `UPDATE qc_entry_temp SET is_rew_done = true WHERE bobbin_no = $1`,
-                [trackBobbin]
-            );
+            await client.query(`UPDATE qc_entry SET is_rew_done = true WHERE bobbin_no = $1`, [trackBobbin]);
+            await client.query(`UPDATE qc_entry_temp SET is_rew_done = true WHERE bobbin_no = $1`, [trackBobbin]);
 
-            // SCRAP SAP transaction for the auto-scrapped leftover length
-            const autoScrapSapData = {
+            await insertSapTransaction({
                 fg: "scrap",
                 operation: 10,
                 conf_qty: autoScrapLength,
-                fg_batch: trackBobbin || null,
+                fg_batch: trackBobbin,
                 fg_material_code: sapFgMaterialCode,
                 comp_material_code: sapCompMaterialCode,
                 plant: 1200,
                 s_location: 1207,
-                comp_batch: trackBobbin || null,
+                comp_batch: trackBobbin,
                 comp_quantity: autoScrapLength,
                 ud_required: true,
                 order_type: "ZOFR"
-            };
+            }, client);
 
-            await insertSapTransaction(autoScrapSapData, client);
-
-            // Reflect that the leftover was consumed by the auto-scrap
             remaining = 0;
         }
 
         //-------------------------
-        // Inherit parent bobbin lock
-        //   If a child bobbin was created (generated_fid present) and its parent
-        //   bobbin (trackBobbin) is locked in bobbin_entries, lock the child
-        //   (by bobbin_no) with the parent's lock_reason.
-        //   No match (no FID / no bobbin_no / parent unlocked / lock NULL) -> nothing changes.
+        // Inherit parent bobbin lock: a new child of a locked parent is locked
+        // with the parent's lock_reason.
         //-------------------------
         let bobbinLock = { rows: [] };
-        if (hasNewFid && bobbin_no) {
+        if (!isScrap) {
             bobbinLock = await client.query(
                 `
                 UPDATE bobbin_entries child
@@ -398,14 +462,13 @@ export const saveRewindingS = async (payload) => {
                   AND parent.lock = TRUE
                 RETURNING child.lock_reason
                 `,
-                [bobbin_no, trackBobbin]
+                [childBobbinNo, trackBobbin]
             );
         }
         const bobbinLocked = bobbinLock.rows.length > 0;
 
         await client.query("COMMIT");
 
-        // Get updated data
         const updatedFg = (await pool.query(`SELECT balance_length FROM fg_rewind WHERE bobbin_no = $1`, [trackBobbin])).rows[0];
         const updatedInstructions = (await pool.query(
             `SELECT * FROM rewind_instr WHERE bobbin_no = $1 AND is_done = FALSE ORDER BY rewind_instr_id ASC`,
@@ -424,6 +487,7 @@ export const saveRewindingS = async (payload) => {
             success: true,
             message: msg,
             data: {
+                fid: newFid,
                 balance_length: updatedFg?.balance_length,
                 instructions: updatedInstructions,
                 history: updatedHistory,
@@ -433,7 +497,7 @@ export const saveRewindingS = async (payload) => {
         };
 
     } catch (error) {
-        await client.query("ROLLBACK");
+        await client.query("ROLLBACK").catch(() => {});
         throw error;
     } finally {
         client.release();

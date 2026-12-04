@@ -809,6 +809,9 @@ export const flawRewindS = async (payload) => {
 
         // 4. Insert into fg_rewind (only if not already present)
         const rewType = (p1 && p2) ? 'CUT' : 'REWINDING';
+        // Same lock key as the rewinding scan (rewinding.service.js lockFgRewindKey):
+        // no two requests can create two fg_rewind rows for this bobbin.
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('fg_rewind:' || $1))`, [bobbin_no]);
         const fgExists = await client.query(
             `SELECT 1 FROM fg_rewind WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]

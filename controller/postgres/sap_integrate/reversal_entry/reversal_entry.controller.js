@@ -6,6 +6,10 @@ import {
     reversePtEntry,
     previewPtReversal,
 } from "../../../../services/sap_integrate/reversal_entry/GRN/pt_reversal.service.js";
+import {
+    reverseRewindingEntry,
+    previewRewindingReversal,
+} from "../../../../services/sap_integrate/reversal_entry/GRN/rewinding_reversal.service.js";
 import { reverseUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_reversal.service.js";
 import { makeUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_make.service.js";
 
@@ -85,6 +89,32 @@ export const reversePtEntryC = async (req, res) => {
         return res.status(200).json(result);
     } catch (error) {
         return sendError(res, "PT Reversal", error);
+    }
+};
+
+/**
+ * GET /api/reversal/rewinding/preview?bobbin_no=...   (child bobbin)
+ * What a rewinding reversal would do and whether it is allowed. Changes nothing.
+ */
+export const previewRewindingReversalC = async (req, res) => {
+    try {
+        const result = await previewRewindingReversal(req.query?.bobbin_no);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Rewinding Reversal Preview", error);
+    }
+};
+
+/**
+ * POST /api/reversal/rewinding
+ * body: { "bobbin_no": "..." }   (child bobbin)
+ */
+export const reverseRewindingEntryC = async (req, res) => {
+    try {
+        const result = await reverseRewindingEntry(req.body?.bobbin_no, req.user?.emp_id);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Rewinding Reversal", error);
     }
 };
 
