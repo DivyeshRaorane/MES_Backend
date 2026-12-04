@@ -12,10 +12,17 @@ import { logSapCall } from "../../sap_log.service.js";
  *   1. a transactions row exists with "type" = 'UD', fg_batch = bobbin_no and
  *      ud_type = <requested>  (the latest one is used; it gives inspection_lot)
  *   2. that row's reverse_status is not already true ("already reversed")
- *   3. every LATER UD of the same bobbin (UD2, UD3 ... when UD1 is requested)
- *      that exists must already have reverse_status = true; if one has
- *      reverse_status = false the request is rejected: reverse that UD first
+ *   3. no LATER UD may exist for the bobbin in transactions, of ANY type
+ *      (UD, LTL, MTM ...): rows with fg_batch = bobbin_no OR comp_batch =
+ *      bobbin_no (LTL / MTM rows keep the bobbin in comp_batch) whose ud_type
+ *      is higher than the requested one (UD2..UD6 when UD1 is requested) and
+ *      whose reverse_status is not true. E.g. the D2 issue LTL row
+ *      (ud_type = UD2) blocks a UD1 reversal even before its UD2 row exists.
+ *      LTL / MTM rows are only checked, not locked. Rows with no ud_type are
+ *      ignored.
  *   4. no UD row of the bobbin is being posted by the scheduler right now
+ *      (the bobbin's type = 'UD' rows are locked NOWAIT; the scheduler skips
+ *      rows that a reversal holds, see dispatchRowLocked)
  *
  * Then, in ONE transaction:
  *   - status = false (UD never posted to SAP): no SAP call, only mark reversed
@@ -150,18 +157,27 @@ export const reverseUdEntry = async (rawBobbinNo, rawUdType, reversedBy) => {
             throw validationError(`${udType} is already reversed for this bobbin_no.`);
         }
 
-        // 3) later UDs (UD2, UD3 ... for UD1) must already be reversed
+        // 3) no later UD (any transaction type) may exist for this bobbin.
+        //    LTL / MTM rows carry the bobbin in comp_batch, UD / FG rows in fg_batch.
         const requestedNo = udNumber(udType);
-        const laterNotReversed = udRows.filter((r) => {
-            const t = String(r.ud_type || "").trim().toUpperCase();
-            return /^UD\d+$/.test(t) && udNumber(t) > requestedNo && r.reverse_status !== true;
-        });
-        if (laterNotReversed.length > 0) {
-            const names = [
-                ...new Set(laterNotReversed.map((r) => String(r.ud_type).trim().toUpperCase())),
+        const laterRes = await client.query(
+            `SELECT transaction_id, "type", UPPER(TRIM(ud_type)) AS ud_type
+               FROM transactions
+              WHERE (fg_batch = $1 OR comp_batch = $1)
+                AND UPPER(TRIM(ud_type)) ~ '^UD[0-9]+$'
+                AND SUBSTRING(UPPER(TRIM(ud_type)) FROM 3)::int > $2
+                AND COALESCE(reverse_status, false) = false
+              ORDER BY transaction_id ASC`,
+            [bobbinNo, requestedNo]
+        );
+        if (laterRes.rows.length > 0) {
+            const found = [
+                ...new Set(
+                    laterRes.rows.map((r) => `${r.ud_type} (${String(r.type || "").trim().toUpperCase()})`)
+                ),
             ].join(", ");
             throw validationError(
-                `${udType} cannot be reversed yet. Reverse ${names} first.`
+                `${udType} cannot be reversed: a later transaction already exists for this bobbin_no: ${found}.`
             );
         }
 
@@ -268,10 +284,24 @@ export const reverseUdInSAP = async (bobbinNo, udType, inspectionLot) => {
     }
 
     const sapResponse = result.data;
-    // STATUS "E" means SAP rejected the reversal.
-    const sapStatus = String(sapResponse?.STATUS ?? sapResponse?.Data?.Status ?? "").toUpperCase();
-    const sapMessage = sapResponse?.MESSAGE || sapResponse?.Message || sapResponse?.message;
-    const failed = sapStatus === "E";
+    // Success only when SAP explicitly says "S". Reply shape:
+    //   { Message, StatusCode, Data: { Status: "S"|"E", Message,
+    //     Data: { STATUS: "S"|"E", MESSAGE } } }
+    // The outer Message/StatusCode can say "success" even when SAP rejected the
+    // lot, so the inner Data.Status (or Data.Data.STATUS) decides. Anything
+    // other than "S" (E, empty, missing) is a failure and nothing is changed.
+    const sapStatus = String(
+        sapResponse?.Data?.Status ?? sapResponse?.Data?.Data?.STATUS ?? sapResponse?.STATUS ?? ""
+    )
+        .trim()
+        .toUpperCase();
+    const sapMessage =
+        sapResponse?.Data?.Message ||
+        sapResponse?.Data?.Data?.MESSAGE ||
+        sapResponse?.MESSAGE ||
+        sapResponse?.Message ||
+        sapResponse?.message;
+    const failed = sapStatus !== "S";
 
     await logSapCall({
         operation: "UD_REVERSAL",

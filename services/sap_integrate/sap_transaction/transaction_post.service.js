@@ -1353,8 +1353,12 @@ const dispatchRow = async (row, client = pool) => {
 
 /**
  * Post one row while holding its transactions row lock (FOR UPDATE).
- * - waits if a reversal holds the row, then re-reads status / reverse_status
- * - skips the row when it is already posted or reversed
+ * - does NOT wait when a reversal holds the row: SKIP LOCKED returns no row,
+ *   so the row is skipped now (the caller releases its claim) and re-checked
+ *   on a later run, by which time the reversal has either set
+ *   reverse_status = true (row drops out of the queue) or rolled back
+ * - re-reads status / reverse_status under the lock and skips the row when it
+ *   is already posted or reversed
  * - the lock is released at COMMIT / ROLLBACK
  */
 const dispatchRowLocked = async (row) => {
@@ -1362,17 +1366,22 @@ const dispatchRowLocked = async (row) => {
     try {
         await client.query("BEGIN");
 
-        const cur = (
-            await client.query(
-                `SELECT status, reverse_status
-                   FROM transactions
-                  WHERE transaction_id = $1
-                    FOR UPDATE`,
-                [row.transaction_id]
-            )
-        ).rows[0];
+        const lockRes = await client.query(
+            `SELECT status, reverse_status
+               FROM transactions
+              WHERE transaction_id = $1
+                FOR UPDATE SKIP LOCKED`,
+            [row.transaction_id]
+        );
 
-        if (!cur || cur.status === true || cur.reverse_status === true) {
+        if (lockRes.rows.length === 0) {
+            // Locked by a reversal (or another poster) right now: skip, retry next run.
+            await client.query("ROLLBACK");
+            return { skipped: true, locked: true };
+        }
+
+        const cur = lockRes.rows[0];
+        if (cur.status === true || cur.reverse_status === true) {
             await client.query("ROLLBACK");
             return { skipped: true };
         }
@@ -1503,7 +1512,11 @@ export const postSingleTransaction = async (transactionId) => {
     try {
         const locked = await dispatchRowLocked(row);
         if (locked?.skipped) {
-            return { posted: false, reason: "reversed_or_posted", transaction_id: id };
+            return {
+                posted: false,
+                reason: locked.locked ? "locked_by_other_process" : "reversed_or_posted",
+                transaction_id: id,
+            };
         }
         const { ids, response } = locked;
         return {
