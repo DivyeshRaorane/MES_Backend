@@ -273,7 +273,7 @@ const analyzeBobbin = async (db, bobbinNo, lock) => {
                 .join(", ");
             blockers.push(
                 `Scrap entry exists after this bobbin on spool ${spoolId}: ${list}. ` +
-                    `Reverse the scrap first, then reverse this bobbin.`
+                    `Reverse the scrap first (Transaction Reversal > Scrap > PT), then reverse this bobbin.`
             );
         } else if (
             scrapTxnRes.rows.length === 0 &&
@@ -287,7 +287,7 @@ const analyzeBobbin = async (db, bobbinNo, lock) => {
         } else if (scrapTxnRes.rows.length === 0) {
             blockers.push(
                 `Scrap entry exists after this bobbin on spool ${spoolId} with no SCRAP transaction. ` +
-                    `Reverse the scrap first, then reverse this bobbin.`
+                    `Reverse the scrap first (Transaction Reversal > Scrap > PT), then reverse this bobbin.`
             );
         }
         // else: every later scrap transaction is reverse_status = true -> allowed;

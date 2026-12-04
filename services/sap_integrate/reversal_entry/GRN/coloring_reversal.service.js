@@ -217,7 +217,7 @@ const analyzeChild = async (db, bobbinNo, lock) => {
                 .join(", ");
             blockers.push(
                 `Scrap entry exists after this bobbin on parent ${parentNo}: ${list}. ` +
-                    `Reverse the scrap first, then reverse this bobbin.`
+                    `Reverse the scrap first (Transaction Reversal > Scrap > Coloring), then reverse this bobbin.`
             );
         }
         // else: every later scrap transaction is reverse_status = true -> allowed

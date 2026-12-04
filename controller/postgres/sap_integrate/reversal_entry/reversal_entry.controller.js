@@ -14,6 +14,10 @@ import {
     reverseColoringEntry,
     previewColoringReversal,
 } from "../../../../services/sap_integrate/reversal_entry/GRN/coloring_reversal.service.js";
+import {
+    reverseScrapEntry,
+    previewScrapReversal,
+} from "../../../../services/sap_integrate/reversal_entry/SCRAP/scrap_reversal.service.js";
 import { reverseUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_reversal.service.js";
 import { makeUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_make.service.js";
 
@@ -145,6 +149,39 @@ export const reverseColoringEntryC = async (req, res) => {
         return res.status(200).json(result);
     } catch (error) {
         return sendError(res, "Coloring Reversal", error);
+    }
+};
+
+/**
+ * GET /api/reversal/scrap/preview?module=PT|REWINDING|COLORING&key=...
+ * key = spool_id (PT) or parent bobbin_no. The latest scrap and whether it can
+ * be reversed. Changes nothing.
+ */
+export const previewScrapReversalC = async (req, res) => {
+    try {
+        const result = await previewScrapReversal(req.query?.module, req.query?.key);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Scrap Reversal Preview", error);
+    }
+};
+
+/**
+ * POST /api/reversal/scrap
+ * body: { "module": "PT" | "REWINDING" | "COLORING", "key": "...", "entry_id": 123 }
+ * entry_id = the entry the preview showed (refused if the latest entry changed).
+ */
+export const reverseScrapEntryC = async (req, res) => {
+    try {
+        const result = await reverseScrapEntry(
+            req.body?.module,
+            req.body?.key,
+            req.body?.entry_id,
+            req.user?.emp_id
+        );
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Scrap Reversal", error);
     }
 };
 
