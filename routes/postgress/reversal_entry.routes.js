@@ -6,6 +6,8 @@ import {
     previewPtReversalC,
     reverseRewindingEntryC,
     previewRewindingReversalC,
+    reverseColoringEntryC,
+    previewColoringReversalC,
     reverseUdEntryC,
     makeUdEntryC,
 } from "../../controller/postgres/sap_integrate/reversal_entry/reversal_entry.controller.js";
@@ -35,6 +37,12 @@ router.get("/reversal/rewinding/preview", canReverse, previewRewindingReversalC)
 
 // Rewinding reversal. body: { bobbin_no } (child bobbin)
 router.post("/reversal/rewinding", canReverse, reverseRewindingEntryC);
+
+// Coloring reversal preview. query: ?bobbin_no= (coloured child bobbin)
+router.get("/reversal/coloring/preview", canReverse, previewColoringReversalC);
+
+// Coloring reversal. body: { bobbin_no } (coloured child bobbin)
+router.post("/reversal/coloring", canReverse, reverseColoringEntryC);
 
 // UD reversal. body: { bobbin_no, ud_type }
 router.post("/reversal/ud", canReverse, reverseUdEntryC);

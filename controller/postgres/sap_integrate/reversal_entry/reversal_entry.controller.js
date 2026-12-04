@@ -10,6 +10,10 @@ import {
     reverseRewindingEntry,
     previewRewindingReversal,
 } from "../../../../services/sap_integrate/reversal_entry/GRN/rewinding_reversal.service.js";
+import {
+    reverseColoringEntry,
+    previewColoringReversal,
+} from "../../../../services/sap_integrate/reversal_entry/GRN/coloring_reversal.service.js";
 import { reverseUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_reversal.service.js";
 import { makeUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_make.service.js";
 
@@ -115,6 +119,32 @@ export const reverseRewindingEntryC = async (req, res) => {
         return res.status(200).json(result);
     } catch (error) {
         return sendError(res, "Rewinding Reversal", error);
+    }
+};
+
+/**
+ * GET /api/reversal/coloring/preview?bobbin_no=...   (coloured child bobbin)
+ * What a colouring reversal would do and whether it is allowed. Changes nothing.
+ */
+export const previewColoringReversalC = async (req, res) => {
+    try {
+        const result = await previewColoringReversal(req.query?.bobbin_no);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Coloring Reversal Preview", error);
+    }
+};
+
+/**
+ * POST /api/reversal/coloring
+ * body: { "bobbin_no": "..." }   (coloured child bobbin)
+ */
+export const reverseColoringEntryC = async (req, res) => {
+    try {
+        const result = await reverseColoringEntry(req.body?.bobbin_no, req.user?.emp_id);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Coloring Reversal", error);
     }
 };
 
