@@ -1,6 +1,15 @@
 import pool from "../../db/postgres.js";
 import { insertSapTransaction } from "../sap_integrate/sap_transaction/sap_transaction_insert.service.js";
 
+/** A rule was not met: nothing was changed. The controller answers 400. */
+const validationError = (message) => {
+    const err = new Error(message);
+    err.code = "VALIDATION";
+    return err;
+};
+
+const round3 = (v) => Number(Number(v).toFixed(3));
+
 export const scanForColouringS = async (bobbin_no) => {
     // Find pending fg_color record
     const fgResult = await pool.query(
@@ -31,243 +40,257 @@ export const scanForColouringS = async (bobbin_no) => {
 // the remaining length is automatically scrapped so the bobbin is fully closed.
 const AUTO_SCRAP_THRESHOLD = 2.1;
 
+/**
+ * Next child FID: parent FID + 'CA' for the first coloured child, then the last
+ * child's letter + 1 (CB, CC ... CZ), same rule the colouring screen shows.
+ */
+const nextColourFid = (parentFid, lastChildFid, count) => {
+    if (!lastChildFid || Number(count) === 0) return `${parentFid}CA`;
+    const lastChar = lastChildFid.slice(-1).toUpperCase();
+    if (lastChar < "A" || lastChar > "Y") {
+        throw validationError(
+            `No next FID letter after ${lastChildFid}. A bobbin can have at most 26 coloured child bobbins (CA to CZ).`
+        );
+    }
+    return lastChildFid.slice(0, -1) + String.fromCharCode(lastChar.charCodeAt(0) + 1);
+};
+
 export const saveColouringS = async (payload) => {
+    const {
+        bobbin_no, parent_bobbin_no, fg_color_id, original_color, require_color,
+        color_batch_code, fiber_length, is_scrap, machine_no,
+        die_change, generated_fid, bobbin_type, operator,
+        bobbin_color, remark, logged_in_user
+    } = payload || {};
+
+    // ── Input checks (nothing touched yet) ──
+    // good vs scrap is decided by is_scrap, never by whether a FID was sent
+    const isScrap = is_scrap === true || is_scrap === "true";
+
+    if (!fg_color_id) throw validationError("Colouring request id is missing. Please scan the bobbin again.");
+
+    const childBobbinNo = isScrap ? "" : String(bobbin_no || "").trim().toUpperCase();
+    if (!isScrap) {
+        if (!childBobbinNo) throw validationError("Bobbin No is required for a colour entry (only a scrap has none).");
+        if (childBobbinNo.length > 20) throw validationError("Bobbin No must be at most 20 characters.");
+    }
+
+    const lengthNum = Number(fiber_length);
+    if (fiber_length === "" || fiber_length === null || fiber_length === undefined || !Number.isFinite(lengthNum)) {
+        throw validationError("Length must be a number.");
+    }
+    const length = round3(lengthNum);
+    if (length <= 0) throw validationError("Length must be greater than 0.");
+
+    const machineNo = machine_no === "" || machine_no === null || machine_no === undefined ? null : Number(machine_no);
+    if (machineNo !== null && !Number.isInteger(machineNo)) throw validationError("Machine no is not valid.");
+
     const client = await pool.connect();
 
     try {
         await client.query("BEGIN");
 
-        const {
-            bobbin_no, parent_bobbin_no, fg_color_id, original_color, require_color,
-            color_batch_code, fiber_length, is_scrap, machine_no,
-            die_change, generated_fid, bobbin_type, operator,
-            bobbin_color, remark, logged_in_user
-        } = payload;
-
-        // Step 1: Validate balance
+        // Step 1: lock the colouring request, so two saves at the same time run one after the other
         const fgResult = await client.query(
-            `SELECT balance_length, total_length, last_child_fid, count, bobbin_fid
-             FROM fg_color WHERE fg_color_id = $1 AND is_done = FALSE`,
+            `SELECT fg_color_id, bobbin_no, balance_length, total_length, last_child_fid, count, bobbin_fid, is_done
+               FROM fg_color WHERE fg_color_id = $1 FOR UPDATE`,
             [fg_color_id]
         );
-
-        if (fgResult.rows.length === 0) {
-            throw new Error("Colouring request not found or already completed.");
-        }
+        if (fgResult.rows.length === 0) throw validationError("Colouring request not found.");
 
         const fg = fgResult.rows[0];
-        const available = fg.balance_length !== null ? Number(fg.balance_length) : Number(fg.total_length);
-        let remaining = available - Number(fiber_length || 0);
+        if (fg.is_done === true) throw validationError("Colouring has already been completed for this bobbin.");
 
+        // the parent is the bobbin of the request, not whatever the screen sent
+        const parentBobbinNo = String(fg.bobbin_no || "").trim();
+        if (parent_bobbin_no && String(parent_bobbin_no).trim() !== parentBobbinNo) {
+            throw validationError(
+                `This colouring request belongs to bobbin ${parentBobbinNo}, not ${parent_bobbin_no}. Please scan the bobbin again.`
+            );
+        }
+        if (!isScrap && childBobbinNo === parentBobbinNo) {
+            throw validationError("The new bobbin no cannot be the same as the parent bobbin no.");
+        }
+
+        const available = round3(fg.balance_length !== null ? Number(fg.balance_length) : Number(fg.total_length));
+        if (available <= 0) throw validationError("Balance length is already 0. No further colouring allowed.");
+
+        let remaining = round3(available - length);
         if (remaining < 0) {
-            throw new Error("Entered length exceeds available balance length.");
+            throw validationError(`Entered length (${length} km) exceeds available balance length (${available} km).`);
         }
 
-        // Validate FID uniqueness if provided
-        if (generated_fid && generated_fid !== '') {
-            const fidCheck = await client.query(
-                `SELECT fid FROM bobbin_entries WHERE fid = $1`,
-                [generated_fid]
-            );
-            if (fidCheck.rows.length > 0) {
-                throw new Error("Generated FID already exists.");
-            }
-        }
-
-        // Step 2: Insert coloring_entry
-        await client.query(
-            `INSERT INTO coloring_entry (
-                bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
-                fiber_length, is_scrap, machine_no, fid,
-                bobbin_type, operator, bobbin_color, remark, logged_in_user
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-            [bobbin_no, parent_bobbin_no, original_color, require_color, color_batch_code,
-             fiber_length, is_scrap || false, machine_no, generated_fid || null,
-             bobbin_type, operator, bobbin_color, remark, logged_in_user]
+        // Step 2: parent data (child bobbin + SAP material code)
+        const parentResult = await client.query(
+            `SELECT fid, spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
+               FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+            [parentBobbinNo]
         );
+        const parent = parentResult.rows[0] || null;
 
-        // Step 3: Update fg_color
-        const isDone = remaining === 0;
-        const hasNewFid = generated_fid && generated_fid !== '';
+        // Step 3: good entry -> FID made here (under the lock), checks on the child
+        let newFid = null;
+        if (!isScrap) {
+            if (!parent) throw validationError(`Parent bobbin ${parentBobbinNo} not found in bobbin entries.`);
 
-        await client.query(
-            `UPDATE fg_color SET
-                balance_length = $1,
-                is_done = $2,
-                last_child_fid = CASE WHEN $3::text != '' THEN $3 ELSE last_child_fid END,
-                count = CASE WHEN $3::text != '' THEN count + 1 ELSE count END
-             WHERE fg_color_id = $4`,
-            [remaining, isDone, generated_fid || '', fg_color_id]
-        );
+            const parentFid = String(fg.bobbin_fid || parent.fid || "").trim();
+            if (!parentFid) throw validationError("Parent FID not found. Cannot generate the new FID.");
 
-        // Step 4: Create child bobbin (only if FID generated)
-        if (hasNewFid) {
-            const parentResult = await client.query(
-                `SELECT spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                        product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
-                 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
-                [parent_bobbin_no]
-            );
+            newFid = nextColourFid(parentFid, fg.last_child_fid, fg.count);
 
-            if (parentResult.rows.length > 0) {
-                const parent = parentResult.rows[0];
-                await client.query(
-                    `INSERT INTO bobbin_entries (
-                        bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
-                        spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                        product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
-                    ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-                    [
-                        bobbin_no,
-                        generated_fid,
-                        Number(fiber_length),
-                        require_color,
-                        operator,
-                        logged_in_user,
-                        parent.spool_id,
-                        parent.tower_no,
-                        parent.preform_id,
-                        parent.fiber_type,
-                        parent.spool_fid,
-                        parent.preform_type,
-                        parent.product_type,
-                        parent.pt_machine_no,
-                        parent.drawn_length,
-                        parent.drawn_date,
-                        parent.pt_date,
-                        parent.preform_vendor_id,
-                        parent.is_d2 || false
-                    ]
+            // the screen shows the FID it expects: if it differs, the screen is stale
+            const screenFid = String(generated_fid || "").trim();
+            if (screenFid && screenFid !== newFid) {
+                throw validationError(
+                    `Another entry was saved for this bobbin meanwhile (next FID is ${newFid}, not ${screenFid}). ` +
+                        `Please scan the bobbin again.`
                 );
             }
+
+            const fidCheck = await client.query(`SELECT 1 FROM bobbin_entries WHERE fid = $1 LIMIT 1`, [newFid]);
+            if (fidCheck.rows.length > 0) throw validationError(`FID ${newFid} already exists.`);
+
+            const dupCheck = await client.query(`SELECT 1 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`, [childBobbinNo]);
+            if (dupCheck.rows.length > 0) throw validationError(`Bobbin no ${childBobbinNo} already exists in bobbin entries.`);
         }
 
-        // Step 5: Update parent bobbin_entries fiber_color
-       // await client.query(
-       //     `UPDATE bobbin_entries SET fiber_color = $1 WHERE bobbin_no = $2`,
-       //     [require_color, parent_bobbin_no]
-       // );
-
-        //-------------------------
-        // SAP Transaction Insert (FG + component)
-        //   generated_fid present -> fg = good  (type FG)
-        //   generated_fid absent  -> fg = scrap (type SCRAP, skips process-order lookup)
-        //   fg_batch   = bobbin_no        (the coloured FG bobbin)
-        //   comp_batch = parent_bobbin_no (the component consumed)
-        // Reuses the SAME client so it stays in this transaction.
-        //-------------------------
-
-        // Resolve material codes:
-        //   1. Get product_type from bobbin_entries of the parent (component) bobbin.
-        //   2. comp_material_code = "SMF" + product_type.
-        //   3. fg_material_code   = col_material_code.material_code where
-        //                           product = product_type AND color = require_color.
-        const sapProductResult = await client.query(
-            `SELECT product_type FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
-            [parent_bobbin_no]
-        );
-        const sapProductType = sapProductResult.rows[0]?.product_type || null;
-
+        // Step 4: SAP material codes (checked before anything is written)
+        //   comp_material_code = "SMF" + product_type of the parent
+        //   fg_material_code   = col_material_code where product = product_type AND color = require_color
+        const sapProductType = parent?.product_type ? String(parent.product_type).trim() : null;
         let sapFgMaterialCode = null;
         let sapCompMaterialCode = null;
         if (sapProductType) {
-            // Component material code = SMF + product_type
-            sapCompMaterialCode = "SMF" + String(sapProductType).trim();
-
-            // FG material code from col_material_code master
+            sapCompMaterialCode = "SMF" + sapProductType;
             const sapFgMatResult = await client.query(
-                `SELECT material_code FROM col_material_code
-                 WHERE product = $1 AND color = $2
-                 LIMIT 1`,
+                `SELECT material_code FROM col_material_code WHERE product = $1 AND color = $2 LIMIT 1`,
                 [sapProductType, require_color]
             );
             sapFgMaterialCode = sapFgMatResult.rows[0]?.material_code || null;
         }
+        if (!isScrap && !sapFgMaterialCode) {
+            throw validationError(
+                `No coloured material code found in Colour Material Code master for product ${sapProductType || "(unknown)"} ` +
+                    `and colour ${require_color || "(none)"}. Please add it first.`
+            );
+        }
 
-        const sapConfQty = fiber_length === "" ? null : Number(fiber_length);
+        // Step 5: coloring_entry (a scrap has no bobbin_no and no FID)
+        await client.query(
+            `INSERT INTO coloring_entry (
+                bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
+                fiber_length, is_scrap, machine_no, fid,
+                bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+            [childBobbinNo, parentBobbinNo, original_color, require_color, color_batch_code,
+             length, isScrap, machineNo, newFid,
+             bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change || null]
+        );
 
-        const sap_data = {
-            fg: hasNewFid ? "good" : "scrap",
+        // Step 6: fg_color
+        await client.query(
+            `UPDATE fg_color SET
+                balance_length = $1,
+                is_done = $2,
+                last_child_fid = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE last_child_fid END,
+                count = CASE WHEN $3::text IS NOT NULL THEN count + 1 ELSE count END
+             WHERE fg_color_id = $4`,
+            [remaining, remaining === 0, newFid, fg.fg_color_id]
+        );
+
+        // Step 7: child bobbin (good entry only; parent existence checked above)
+        if (!isScrap) {
+            await client.query(
+                `INSERT INTO bobbin_entries (
+                    bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
+                    spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
+                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+                [
+                    childBobbinNo, newFid, length, require_color, operator, logged_in_user,
+                    parent.spool_id, parent.tower_no, parent.preform_id, parent.fiber_type,
+                    parent.spool_fid, parent.preform_type, parent.product_type, parent.pt_machine_no,
+                    parent.drawn_length, parent.drawn_date, parent.pt_date, parent.preform_vendor_id,
+                    parent.is_d2 || false
+                ]
+            );
+        }
+
+        //-------------------------
+        // SAP Transaction Insert (same client -> same transaction)
+        //   good  -> type FG    fg_batch = child bobbin
+        //   scrap -> type SCRAP fg_batch = parent bobbin
+        //   comp_batch = parent bobbin (the component consumed)
+        //-------------------------
+        await insertSapTransaction({
+            fg: isScrap ? "scrap" : "good",
             operation: 10,
-            conf_qty: sapConfQty,
-            fg_batch: hasNewFid ? (bobbin_no || null) : (parent_bobbin_no || null),
+            conf_qty: length,
+            fg_batch: isScrap ? parentBobbinNo : childBobbinNo,
             fg_material_code: sapFgMaterialCode,
             comp_material_code: sapCompMaterialCode,
             plant: 1200,
             s_location: 1204,
-            comp_batch: parent_bobbin_no || null,
-            comp_quantity: sapConfQty,
-            comp_batch: parent_bobbin_no || null,
+            comp_batch: parentBobbinNo,
+            comp_quantity: length,
             ud_required: true,
             fg_location: 1207,
-            order_type:"ZSFG"
-        };
-
-        await insertSapTransaction(sap_data, client);
+            order_type: "ZSFG"
+        }, client);
 
         //-------------------------
         // Auto-scrap leftover balance
-        //   After the real entry above, if a positive balance remains that is
-        //   <= AUTO_SCRAP_THRESHOLD (2.1 KM), scrap it automatically so the
-        //   bobbin is fully closed. This runs on the SAME client / transaction.
-        //   Mirrors the manual scrap path: coloring_entry (is_scrap = true),
-        //   zero out fg_color + mark is_done, and a SCRAP SAP transaction.
+        //   If a positive balance <= AUTO_SCRAP_THRESHOLD (2.1 KM) remains, scrap it
+        //   so the bobbin is fully closed. Saved like a manual scrap: no bobbin_no,
+        //   no FID, and a SCRAP SAP transaction.
         //-------------------------
         if (remaining > 0 && remaining <= AUTO_SCRAP_THRESHOLD) {
             const autoScrapLength = remaining;
 
-            // coloring_entry (scrap, no FID generated)
             await client.query(
                 `INSERT INTO coloring_entry (
                     bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
                     fiber_length, is_scrap, machine_no, fid,
-                    bobbin_type, operator, bobbin_color, remark, logged_in_user
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-                [bobbin_no, parent_bobbin_no, original_color, require_color, color_batch_code,
-                 autoScrapLength, true, machine_no, null,
+                    bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+                ["", parentBobbinNo, original_color, require_color, color_batch_code,
+                 autoScrapLength, true, machineNo, null,
                  bobbin_type, operator, bobbin_color,
                  `Auto scrap of leftover balance (<= ${AUTO_SCRAP_THRESHOLD} KM)`,
-                 logged_in_user]
+                 logged_in_user, null]
             );
 
-            // Zero out balance and close the colouring request
             await client.query(
-                `UPDATE fg_color SET balance_length = balance_length - $1, is_done = true WHERE fg_color_id = $2`,
-                [autoScrapLength, fg_color_id]
+                `UPDATE fg_color SET balance_length = 0, is_done = true WHERE fg_color_id = $1`,
+                [fg.fg_color_id]
             );
 
-            // SCRAP SAP transaction for the auto-scrapped leftover length
-            const autoScrapSapData = {
+            await insertSapTransaction({
                 fg: "scrap",
                 operation: 10,
                 conf_qty: autoScrapLength,
-                fg_batch: parent_bobbin_no || null,
+                fg_batch: parentBobbinNo,
                 fg_material_code: sapFgMaterialCode,
                 comp_material_code: sapCompMaterialCode,
                 plant: 1200,
                 s_location: 1204,
-                comp_batch: parent_bobbin_no || null,
+                comp_batch: parentBobbinNo,
                 comp_quantity: autoScrapLength,
                 ud_required: true,
                 fg_location: 1207,
                 order_type: "ZSFG"
-            };
+            }, client);
 
-            await insertSapTransaction(autoScrapSapData, client);
-
-            // Reflect that the leftover was consumed by the auto-scrap
             remaining = 0;
         }
 
         //-------------------------
-        // Inherit parent bobbin lock
-        //   If a child bobbin was created (generated_fid present) and its parent
-        //   bobbin (parent_bobbin_no) is locked in bobbin_entries, lock the child
-        //   (by bobbin_no) with the parent's lock_reason.
-        //   No match (no FID / no bobbin_no / parent unlocked / lock NULL) -> nothing changes.
+        // Inherit parent bobbin lock: if the parent is locked, lock the new child
+        // with the parent's lock_reason.
         //-------------------------
         let bobbinLock = { rows: [] };
-        if (hasNewFid && bobbin_no && parent_bobbin_no) {
+        if (!isScrap) {
             bobbinLock = await client.query(
                 `
                 UPDATE bobbin_entries child
@@ -280,7 +303,7 @@ export const saveColouringS = async (payload) => {
                   AND parent.lock = TRUE
                 RETURNING child.lock_reason
                 `,
-                [bobbin_no, parent_bobbin_no]
+                [childBobbinNo, parentBobbinNo]
             );
         }
         const bobbinLocked = bobbinLock.rows.length > 0;
@@ -290,7 +313,7 @@ export const saveColouringS = async (payload) => {
         // Get updated history
         const historyResult = await pool.query(
             `SELECT * FROM coloring_entry WHERE parent_bobbin_no = $1 ORDER BY created_at DESC`,
-            [parent_bobbin_no]
+            [parentBobbinNo]
         );
 
         const msg = remaining > 0
@@ -302,6 +325,9 @@ export const saveColouringS = async (payload) => {
             message: msg,
             data: {
                 history: historyResult.rows,
+                fid: newFid,
+                balance_length: remaining,
+                is_done: remaining === 0,
                 bobbin_locked: bobbinLocked,
                 lock_reason: bobbinLocked ? bobbinLock.rows[0].lock_reason : null
             }

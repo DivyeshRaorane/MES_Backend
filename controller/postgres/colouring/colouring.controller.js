@@ -22,7 +22,8 @@ export const saveColouringC = async (req, res) => {
         res.status(201).json(result);
     } catch (error) {
         console.error("Colouring Entry Error:", error.message);
-        res.status(500).json({ success: false, message: error.message });
+        // VALIDATION = a rule was not met, nothing was saved -> 400
+        res.status(error.code === "VALIDATION" ? 400 : 500).json({ success: false, message: error.message });
     }
 };
 
