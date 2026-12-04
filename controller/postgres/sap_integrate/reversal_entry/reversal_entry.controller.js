@@ -2,7 +2,10 @@ import {
     reverseDrawEntry,
     previewDrawReversal,
 } from "../../../../services/sap_integrate/reversal_entry/GRN/draw_reversal.js";
-import { reversePtEntry } from "../../../../services/sap_integrate/reversal_entry/GRN/pt_reversal.service.js";
+import {
+    reversePtEntry,
+    previewPtReversal,
+} from "../../../../services/sap_integrate/reversal_entry/GRN/pt_reversal.service.js";
 import { reverseUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_reversal.service.js";
 import { makeUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_make.service.js";
 
@@ -56,6 +59,19 @@ export const previewDrawReversalC = async (req, res) => {
         return res.status(200).json(result);
     } catch (error) {
         return sendError(res, "Draw Reversal Preview", error);
+    }
+};
+
+/**
+ * GET /api/reversal/pt/preview?bobbin_no=...
+ * What a PT reversal would do and whether it is allowed. Changes nothing.
+ */
+export const previewPtReversalC = async (req, res) => {
+    try {
+        const result = await previewPtReversal(req.query?.bobbin_no);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "PT Reversal Preview", error);
     }
 };
 

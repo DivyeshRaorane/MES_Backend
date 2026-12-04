@@ -523,6 +523,7 @@ export const ptEntryS = async (payload) => {
         //-------------------------
 
         let autoScrapBooked = false;
+        let autoScrapLength = 0; // km booked by the auto PT-break scrap (posted to SAP below)
 
         if (payload.pt_break === true && !payload.auto_pt_break_scrap) {
             // Check current balance after main entry to decide scrap amount
@@ -664,6 +665,7 @@ export const ptEntryS = async (payload) => {
                 }
 
                 autoScrapBooked = true;
+                autoScrapLength = scrapLength;
             }
             // If currentBalance <= 0: no scrap booked, autoScrapBooked stays false
             // Frontend will show spool end popup based on balance_qty <= 0
@@ -710,6 +712,30 @@ export const ptEntryS = async (payload) => {
 };
 
         await insertSapTransaction(sap_data, client);
+
+        // Auto PT-break scrap: post it to SAP like any other PT scrap (SCRAP,
+        // goods issue 551 to cost center) so MES and SAP spool stock stay equal.
+        // Inserted in this same DB transaction, so its created_at equals the main
+        // row's created_at: that is how the PT reversal finds it again.
+        if (autoScrapBooked && autoScrapLength > 0) {
+            await insertSapTransaction(
+                {
+                    fg: "scrap",
+                    operation: 10,
+                    conf_qty: autoScrapLength,
+                    fg_batch: null,
+                    fg_material_code: sapFgMaterialCode,
+                    comp_material_code: sapCompMaterialCode,
+                    plant: 1200,
+                    s_location: 1207,
+                    comp_batch: payload.spool_id || null,
+                    comp_quantity: autoScrapLength,
+                    ud_required: false,
+                    order_type: "ZSFG",
+                },
+                client
+            );
+        }
 
         //-------------------------
         // Inherit spool lock

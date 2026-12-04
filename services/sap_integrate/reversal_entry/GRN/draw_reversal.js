@@ -520,11 +520,18 @@ const readSapMessage = (resp) =>
     resp?.error?.message?.value; // OData error body
 
 /**
- * Cancel a spool's SAP production-order confirmation.
- * @param {string} spoolId
+ * Cancel a batch's SAP production-order confirmation (shared by the draw and
+ * PT reversals).
+ * @param {string} batchId  spool_id (draw) or bobbin_no (PT)
  * @param {{confrmation_no, confirmation_counter}} conf  order_conf row
+ * @param {{operation?: string, referenceType?: string}} [opts]  sap log labels
  */
-export const cancelConfirmationInSAP = async (spoolId, conf) => {
+export const cancelConfirmationInSAP = async (
+    batchId,
+    conf,
+    { operation = "DRAW_REVERSAL_CANCEL_CONFIRMATION", referenceType = "SPOOL" } = {}
+) => {
+    const spoolId = batchId; // name kept for the log fields below
     const payload = {
         ConfirmationCount: padNum(conf.confirmation_counter, 8),
         ConfirmationGroup: padNum(conf.confrmation_no, 10),
@@ -533,7 +540,7 @@ export const cancelConfirmationInSAP = async (spoolId, conf) => {
     const endpoint = CANCEL_ENDPOINT();
     const url = buildSapUrl(endpoint);
     const startedAt = Date.now();
-    console.log("[Draw Reversal SAP] POST URL:", url, payload);
+    console.log(`[${operation}] POST URL:`, url, payload);
 
     let result;
     try {
@@ -542,13 +549,13 @@ export const cancelConfirmationInSAP = async (spoolId, conf) => {
         const upstream = httpError.response?.data;
         const msg = readSapMessage(upstream) || httpError.message;
         await logSapCall({
-            operation: "DRAW_REVERSAL_CANCEL_CONFIRMATION",
+            operation,
             status: "FAILED",
             sap_endpoint: endpoint,
             sap_url: url,
             http_status_code: httpError.response?.status,
             message: msg,
-            reference_type: "SPOOL",
+            reference_type: referenceType,
             reference_id: spoolId,
             request_payload: payload,
             response_payload: upstream,
@@ -566,13 +573,13 @@ export const cancelConfirmationInSAP = async (spoolId, conf) => {
     const failed = !isCancelConfirmed(sapResponse, payload);
 
     await logSapCall({
-        operation: "DRAW_REVERSAL_CANCEL_CONFIRMATION",
+        operation,
         status: failed ? "FAILED" : "SUCCESS",
         sap_endpoint: endpoint,
         sap_url: url,
         http_status_code: result.httpStatus,
         message: sapMessage,
-        reference_type: "SPOOL",
+        reference_type: referenceType,
         reference_id: spoolId,
         request_payload: payload,
         response_payload: sapResponse,
@@ -589,7 +596,7 @@ export const cancelConfirmationInSAP = async (spoolId, conf) => {
     return {
         success: true,
         skipped: false,
-        spool_id: spoolId,
+        batch_id: spoolId,
         message: sapMessage || "SAP confirmation cancelled",
         payload,
         sap_response: sapResponse,
