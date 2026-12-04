@@ -1,23 +1,33 @@
 import express from "express";
 import {
     reverseDrawEntryC,
+    previewDrawReversalC,
     reversePtEntryC,
     reverseUdEntryC,
     makeUdEntryC,
 } from "../../controller/postgres/sap_integrate/reversal_entry/reversal_entry.controller.js";
+import { requirePermission } from "../../middleware/permission.middleware.js";
 
 const router = express.Router();
 
+// Reversals live under Admin > General Admin > Entry Services, so they need the
+// General Admin permission (admins always pass; fails open until the permission
+// tables are migrated, like every other requirePermission route).
+const canReverse = requirePermission("admin.masters");
+
+// Draw (spool) reversal preview. query: ?spool_id=
+router.get("/reversal/draw/preview", canReverse, previewDrawReversalC);
+
 // Draw (spool) reversal. body: { spool_id }
-router.post("/reversal/draw", reverseDrawEntryC);
+router.post("/reversal/draw", canReverse, reverseDrawEntryC);
 
 // PT reversal. body: { bobbin_no }
-router.post("/reversal/pt", reversePtEntryC);
+router.post("/reversal/pt", canReverse, reversePtEntryC);
 
 // UD reversal. body: { bobbin_no, ud_type }
-router.post("/reversal/ud", reverseUdEntryC);
+router.post("/reversal/ud", canReverse, reverseUdEntryC);
 
 // Make UD again after a UD reversal. body: { bobbin_no, ud_type }
-router.post("/reversal/ud/make", makeUdEntryC);
+router.post("/reversal/ud/make", canReverse, makeUdEntryC);
 
 export default router;

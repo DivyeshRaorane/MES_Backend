@@ -1,4 +1,7 @@
-import { reverseDrawEntry } from "../../../../services/sap_integrate/reversal_entry/GRN/draw_reversal.js";
+import {
+    reverseDrawEntry,
+    previewDrawReversal,
+} from "../../../../services/sap_integrate/reversal_entry/GRN/draw_reversal.js";
 import { reversePtEntry } from "../../../../services/sap_integrate/reversal_entry/GRN/pt_reversal.service.js";
 import { reverseUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_reversal.service.js";
 import { makeUdEntry } from "../../../../services/sap_integrate/reversal_entry/UD/ud_make.service.js";
@@ -40,6 +43,19 @@ export const reverseDrawEntryC = async (req, res) => {
         return res.status(200).json(result);
     } catch (error) {
         return sendError(res, "Draw Reversal", error);
+    }
+};
+
+/**
+ * GET /api/reversal/draw/preview?spool_id=...
+ * What a draw reversal would do and whether it is allowed. Changes nothing.
+ */
+export const previewDrawReversalC = async (req, res) => {
+    try {
+        const result = await previewDrawReversal(req.query?.spool_id);
+        return res.status(200).json(result);
+    } catch (error) {
+        return sendError(res, "Draw Reversal Preview", error);
     }
 };
 

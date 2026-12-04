@@ -154,8 +154,12 @@ export const drawEntryS = async(payload)=>{
             `
             SELECT * FROM mat_stock
             WHERE batch_id = $1
+            FOR UPDATE
             `,
-            [payload.preform_id]    
+            // FOR UPDATE: the balance read here is written back as an absolute
+            // value below, so lock the row until COMMIT -> a draw reversal or
+            // another draw entry on the same preform cannot change it meanwhile.
+            [payload.preform_id]
          );
 
          if(stockResult.rows.length <= 0 ){
