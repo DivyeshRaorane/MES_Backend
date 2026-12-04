@@ -211,8 +211,12 @@ export async function validateBobbinQC(bobbinNo) {
     }
 
     // Stop here if this bobbin is marked for OTDR retest
-    if ((await isRetestRequired(client, bobbinNo)).isRetest) {
-      return { status: 'ERROR', message: 'This bobbin Need To Retest on OTDR' };
+    const retestInfo = await isRetestRequired(client, bobbinNo);
+    if (retestInfo.isRetest) {
+      return { 
+        status: 'ERROR', 
+        message: `This bobbin Need To Retest on OTDR${retestInfo.remark ? ` - Reason: ${retestInfo.remark}` : ''}` 
+      };
     }
 
 
