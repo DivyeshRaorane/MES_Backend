@@ -104,7 +104,7 @@ export const getAllReportsS = async () => {
     const result = await pool.query(`
         SELECT rm.*, u.emp_name as created_by_name
         FROM report_master rm
-        LEFT JOIN users u ON rm.created_by = u.id
+        LEFT JOIN users u ON u.emp_id::text = rm.created_by::text
         WHERE rm.is_deleted = FALSE
         ORDER BY rm.created_at DESC
     `);
@@ -126,7 +126,7 @@ export const getReportByIdS = async (id) => {
     const result = await pool.query(`
         SELECT rm.*, u.emp_name as created_by_name
         FROM report_master rm
-        LEFT JOIN users u ON rm.created_by = u.id
+        LEFT JOIN users u ON u.emp_id::text = rm.created_by::text
         WHERE rm.id = $1 AND rm.is_deleted = FALSE
     `, [id]);
 

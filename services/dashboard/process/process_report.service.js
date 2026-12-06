@@ -1,112 +1,71 @@
 import pool from "../../../db/postgres.js";
 
-/**
- * Process Report - thin wrapper over the fn_*_process store functions
- * (see db/sql/process_report_functions.sql). All logic lives in the database.
- */
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const MAX_DAYS = 92;
 
-// Only these functions can be called (name is interpolated into SQL).
-const FUNCTIONS = {
-  overview: "fn_overview_process",
-  preform: "fn_preform_process",
-  spool: "fn_spool_process",
-  bobbin: "fn_bobbin_process",
-  grade: "fn_gradesummary_process",
-  tower: "fn_tower_process",
-  ptmachine: "fn_ptmachine_process",
-  daywise: "fn_daywise_process",
-  rewind: "fn_rewindtrace_process",
-  coloring: "fn_coloringtrace_process",
-  lengthmap: "fn_lengthmap_process",
-  preformbar: "fn_preformbar_process",
-  // Excel-only (large) functions
-  exportbobbin: "fn_exportbobbin_process",
-  exportspoolqc: "fn_exportspoolqc_process",
-  exportflaw: "fn_exportflaw_process",
-  exportbreak: "fn_exportbreak_process",
+const num = (v) => (v === null || v === undefined ? null : Number(v));
+const ymd = (d) => {
+  if (!d) return null;
+  if (typeof d === "string") return d.slice(0, 10);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
-const blank = (v) => (v === undefined || v === null || String(v).trim() === "" ? null : String(v).trim());
-const toDate = (v) => {
-  const s = blank(v);
-  return s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
-};
-const toInt = (v) => {
-  const s = blank(v);
-  return s !== null && /^\d+$/.test(s) ? Number(s) : null;
-};
-
-
-// pg returns numeric / bigint as strings and date as a local-midnight Date.
-// Convert by column TYPE (not by value) so ids that look numeric stay strings.
-const NUMERIC_OIDS = new Set([20, 21, 23, 700, 701, 1700]); // int8 int2 int4 float4 float8 numeric
-const DATE_OID = 1082;
-const pad = (n) => String(n).padStart(2, "0");
-
-const normalizeRows = (result) => {
-  const numCols = [];
-  const dateCols = [];
-  for (const f of result.fields) {
-    if (NUMERIC_OIDS.has(f.dataTypeID)) numCols.push(f.name);
-    else if (f.dataTypeID === DATE_OID) dateCols.push(f.name);
-  }
-  return result.rows.map((row) => {
-    for (const c of numCols) if (row[c] !== null && row[c] !== undefined) row[c] = Number(row[c]);
-    for (const c of dateCols) {
-      const d = row[c];
-      if (d instanceof Date) row[c] = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-    }
-    return row;
-  });
+/** Validate ?from=&to= (both required, From <= To, at most MAX_DAYS). Returns { from, to } or throws. */
+export const parseRange = (q) => {
+  const from = String(q.from || "").trim();
+  const to = String(q.to || "").trim();
+  const bad = (m) => Object.assign(new Error(m), { status: 400 });
+  if (!DATE_RE.test(from) || !DATE_RE.test(to)) throw bad("From and To dates are required (YYYY-MM-DD)");
+  if (from > to) throw bad("From date is after To date");
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000 + 1;
+  if (days > MAX_DAYS) throw bad(`Date range is too long (max ${MAX_DAYS} days)`);
+  return { from, to };
 };
 
-export const parseFilters = (q = {}) => ({
-  from: toDate(q.from),
-  to: toDate(q.to),
-  preform_id: blank(q.preform_id),
-  spool_id: blank(q.spool_id),
-  bobbin_no: blank(q.bobbin_no),
-  tower: blank(q.tower),
-  pt_machine: toInt(q.pt_machine),
-  mode: String(q.mode || "").toUpperCase() === "COHORT" ? "COHORT" : "ACTIVITY",
-});
-
-const hasAnyFilter = (f) =>
-  !!(f.from || f.to || f.preform_id || f.spool_id || f.bobbin_no || f.tower || f.pt_machine !== null);
-
-/** Bobbin level and length bars are only served for a selected preform / spool / bobbin (thousands of rows otherwise). */
-export const bobbinScopeOk = (f) => !!(f.preform_id || f.spool_id || f.bobbin_no);
-
-export const runProcessFunction = async (kind, f) => {
-  const fn = FUNCTIONS[kind];
-  if (!fn) throw new Error(`Unknown process report function: ${kind}`);
-
-  const result = await pool.query(
-    `SELECT * FROM public.${fn}($1::date, $2::date, $3::varchar, $4::varchar, $5::varchar, $6::varchar, $7::integer, $8::varchar)`,
-    [f.from, f.to, f.preform_id, f.spool_id, f.bobbin_no, f.tower, f.pt_machine, f.mode]
-  );
-  return normalizeRows(result);
-};
-
-export const getProcessOptionsS = async () => {
-  const [towers, machines] = await Promise.all([
-    pool.query(`SELECT tower_no FROM public.draw_tower ORDER BY tower_no`),
-    pool.query(`SELECT pt_machine_no FROM public.pt_machine ORDER BY pt_machine_no`),
-  ]);
-  return {
-    towers: towers.rows.map((r) => String(r.tower_no)),
-    pt_machines: machines.rows.map((r) => Number(r.pt_machine_no)),
-  };
-};
-
-export { hasAnyFilter };
-
-/** QC column names of qc_entry_temp in table order (used to order the Excel QC columns). */
-export const getQcColumnOrderS = async () => {
+/** QC parameter columns of qc_entry (numeric ones, in table order) — used for column order in UI / Excel. */
+const getQcColumns = async () => {
   const r = await pool.query(
     `SELECT column_name FROM information_schema.columns
-      WHERE table_schema = 'public' AND table_name = 'qc_entry_temp'
+      WHERE table_schema = 'public' AND table_name = 'qc_entry'
+        AND data_type IN ('numeric','integer','double precision','real','bigint','smallint')
       ORDER BY ordinal_position`
   );
   return r.rows.map((x) => x.column_name);
+};
+
+/**
+ * Everything the Process Report screen needs in ONE call.
+ * The three store functions are selected by draw date; the UI groups the rows
+ * (date / preform / spool / tower / length) without calling the server again.
+ */
+export const getProcessReportS = async ({ from, to }) => {
+  const [sp, bb, sg, qcColumns] = await Promise.all([
+    pool.query(`SELECT * FROM public.fn_processspool_process($1::date, $2::date)`, [from, to]),
+    pool.query(`SELECT * FROM public.fn_processbobbin_process($1::date, $2::date)`, [from, to]),
+    pool.query(`SELECT * FROM public.fn_processsegment_process($1::date, $2::date)`, [from, to]),
+    getQcColumns(),
+  ]);
+
+  const NUM_SPOOL = ["drawn_length", "start_len", "end_len", "preform_weight", "preform_km", "draw_flaw_len",
+    "pt_total_len", "pt_scrap_len", "qc_total_len", "qc_fail_len", "bobbins", "qc_bobbins",
+    "draw_yield", "pt_yield", "qc_yield"];
+  const spools = sp.rows.map((r) => {
+    const o = { ...r, draw_date: ymd(r.draw_date) };
+    NUM_SPOOL.forEach((k) => { o[k] = num(r[k]); });
+    return o;
+  });
+
+  const NUM_BOBBIN = ["fiber_length", "pt_machine", "pt_length", "pt_start", "pt_end", "pos_start", "pos_end"];
+  const bobbins = bb.rows.map((r) => {
+    const o = { ...r, draw_date: ymd(r.draw_date), pt_date: ymd(r.pt_date) };
+    NUM_BOBBIN.forEach((k) => { o[k] = num(r[k]); });
+    return o;
+  });
+
+  const segments = sg.rows.map((r) => ({
+    ...r, start_pos: num(r.start_pos), end_pos: num(r.end_pos), seg_len: num(r.seg_len),
+  }));
+
+  return { from, to, qc_columns: qcColumns, spools, bobbins, segments };
 };
