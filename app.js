@@ -16,6 +16,7 @@ import dashboardDrawRoutes from "./routes/postgress/dashboard_draw.routes.js"
 import dashboardPtRoutes from "./routes/postgress/dashboard_pt.routes.js"
 import dashboardQcRoutes from "./routes/postgress/dashboard_qc.routes.js"
 import dashboardFgRoutes from "./routes/postgress/dashboard_fg.routes.js"
+import dashboardProcessRoutes from "./routes/postgress/dashboard_process.routes.js"
 import preformAllocationRoutes from "./routes/postgress/preform_allocation.routes.js"
 import drawEntryRoutes from "./routes/postgress/draw_entry.routes.js"
 import towerDataRoutes from "./routes/sql/tower_data.routes.js"
@@ -173,6 +174,7 @@ app.use("/api", dashboardDrawRoutes)
 app.use("/api", dashboardPtRoutes)
 app.use("/api", dashboardQcRoutes)
 app.use("/api", dashboardFgRoutes)
+app.use("/api", dashboardProcessRoutes)
 app.use("/api", preformAllocationRoutes)
 app.use("/api", drawEntryRoutes)
 app.use("/api", shiftRoutes)

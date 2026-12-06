@@ -519,6 +519,54 @@ export const save14DayEntryS = async (payload) => {
             throw new Error("bobbin_entries record not found for one or more bobbins.");
         }
 
+        // The bobbins are now REW and will be rewound from 1207, but H2
+        // bobbins were moved 1207 -> D2N2 at D2 issue. Queue the same
+        // D2N2 -> 1207 UD5 (A2 / rewind) transfer that the rewind request
+        // (submitRewindS) uses, so the stock is back in 1207 for rewinding.
+        // Only for bobbins still sitting in D2N2 (d2_issue = true, not QC-out),
+        // and only once per bobbin (skip if a D2N2 -> 1207 UD5 row exists).
+        const stockRes = await client.query(
+            `SELECT bobbin_no, product_type, fiber_length
+               FROM bobbin_entries
+              WHERE bobbin_no = ANY($1)
+                AND d2_issue = true
+                AND is_qc_out IS NOT TRUE`,
+            [bobbinNos]
+        );
+        for (const be of stockRes.rows) {
+            const existing = await client.query(
+                `SELECT 1 FROM transactions
+                  WHERE type = 'LTL' AND ud_type = 'UD5'
+                    AND comp_batch = $1
+                    AND s_location = 'D2N2'
+                    AND receiving_s_location = '1207'
+                  LIMIT 1`,
+                [be.bobbin_no]
+            );
+            if (existing.rows.length > 0) continue;
+
+            const material_code = `SMF${(be.product_type || "").toString().trim()}`;
+            await client.query(
+                `INSERT INTO transactions (
+                    type, comp_material_code, plant, s_location, comp_batch,
+                    receiving_plant, receiving_s_location, comp_quantity, uom,
+                    ud_type, ud_required, status, created_at
+                 )
+                 VALUES ('LTL',$1,$2,$3,$4,$5,$6,$7,$8,$9,false,false,current_timestamp)`,
+                [
+                    material_code,   // SMF + product_type
+                    1200,            // plant
+                    "D2N2",          // s_location
+                    be.bobbin_no,    // comp_batch
+                    1200,            // receiving_plant
+                    1207,            // receiving_s_location
+                    be.fiber_length, // comp_quantity
+                    "KM",            // uom
+                    "UD5",           // ud_type -> follow-up posts A2 (rewind)
+                ]
+            );
+        }
+
         await client.query("COMMIT");
         return { success: true, message: `14-Day entry readings saved for ${bobbins.length} bobbins.` };
 
