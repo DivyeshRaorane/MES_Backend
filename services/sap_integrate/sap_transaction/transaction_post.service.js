@@ -311,7 +311,9 @@ const markRowsPosted = async (ids, client = pool) => {
     if (!ids.length) return;
     await client.query(
         `UPDATE transactions
-            SET status = true, updated_at = CURRENT_TIMESTAMP
+            SET status = true,
+                processing = false,
+                updated_at = CURRENT_TIMESTAMP
           WHERE transaction_id = ANY($1::int[])`,
         [ids]
     );

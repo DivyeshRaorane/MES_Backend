@@ -106,12 +106,9 @@ export const submitD2IssueS = async (payload) => {
         throw new Error("At least one bobbin is required to submit a D2 Issue.");
     }
 
-    // H2 selection is mandatory: at least one bobbin must be marked for H2
-    if (!Array.isArray(h2_bobbins) || h2_bobbins.length === 0) {
-        throw new Error("Mandatory selection for H2: select at least one bobbin for H2.");
-    }
-
-    const h2Set = new Set(h2_bobbins.map((b) => b.bobbin_no));
+    // H2 selection is optional: D2 issue is allowed with no bobbin marked for H2.
+    const h2List = Array.isArray(h2_bobbins) ? h2_bobbins : [];
+    const h2Set = new Set(h2List.map((b) => b.bobbin_no));
     const issuedSet = new Set(bobbins.map((b) => b.bobbin_no));
     const invalidH2 = [...h2Set].filter((no) => !issuedSet.has(no));
 

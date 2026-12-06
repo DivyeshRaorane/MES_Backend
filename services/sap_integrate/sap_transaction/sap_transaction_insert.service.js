@@ -31,10 +31,23 @@ const textOrNull = (v) => (v === undefined || v === null || v === "" ? null : v)
  * @returns {{order_no: string, order_qty: number|null, gr_qty: number|null}|null}
  *          the released order row, or null when none is REL
  */
-export const findReleasedProdOrder = async (fgMaterialCode, client, orderType = null) => {
+export const findReleasedProdOrder = async (fgMaterialCode, client, orderType = null, compMaterialCode = null) => {
     // Base params: material_code is always $1.
     const params = [fgMaterialCode];
     let typeFilter = "";
+    let compFilter = "";
+
+    // Optional filter: the order must consume this component material
+    // (order_comp). EXISTS is used (not JOIN) so orders with several
+    // components never return duplicate rows. When null, no component filter.
+    if (compMaterialCode !== null && compMaterialCode !== undefined && compMaterialCode !== "") {
+        params.push(compMaterialCode);
+        compFilter = `AND EXISTS (
+                SELECT 1 FROM order_comp oc
+                 WHERE oc.order_no = order_hdr.order_no
+                   AND oc.material_code = $${params.length}
+            )`;
+    }
 
     // Optional filter on order_hdr.type (DRAW/PT/REW/COLOR). "type" is quoted
     // because it is a reserved-ish word in Postgres. When orderType is null the
@@ -50,6 +63,7 @@ export const findReleasedProdOrder = async (fgMaterialCode, client, orderType = 
           WHERE material_code = $1
             AND order_status IN ('REL', 'PCNF')
             ${typeFilter}
+            ${compFilter}
           ORDER BY order_creation_date DESC NULLS LAST
           LIMIT 1`,
         params
@@ -176,16 +190,25 @@ export const insertSapTransaction = async (data, externalClient = null) => {
 
         let prodOrder = null;
 
+        // Resolve comp_material_code from comp_batch (preform_data lookup)
+        // when a batch is given but no explicit component material code was.
+        // Done BEFORE the order lookup so the order can be matched on it.
+        let compMaterialCode = textOrNull(data.comp_material_code);
+        if (compMaterialCode === null && textOrNull(data.comp_batch) !== null) {
+            compMaterialCode = await findCompMaterialCodeFromBatch(data.comp_batch, client);
+        }
+
         // ── Situation 1: fg = good -> find the released process order ──
         if (!isScrap) {
             if (!textOrNull(data.fg_material_code)) {
                 throw new Error("insertSapTransaction: fg_material_code is required when fg = good");
             }
 
-            const order = await findReleasedProdOrder(data.fg_material_code, client, data.order_type);
+            const order = await findReleasedProdOrder(data.fg_material_code, client, data.order_type, compMaterialCode);
             if (!order) {
                 throw new Error(
-                    `No released (REL) process order found in order_hdr for fg_material_code "${data.fg_material_code}"`
+                    `No released (REL) process order found in order_hdr for fg_material_code "${data.fg_material_code}"` +
+                    (compMaterialCode ? ` consuming comp_material_code "${compMaterialCode}"` : "")
                 );
             }
 
@@ -208,13 +231,6 @@ export const insertSapTransaction = async (data, externalClient = null) => {
             }
         }
         // ── Situation 2: fg = scrap -> skip lookup, prod_order stays null ──
-
-        // Resolve comp_material_code from comp_batch (preform_data lookup)
-        // when a batch is given but no explicit component material code was.
-        let compMaterialCode = textOrNull(data.comp_material_code);
-        if (compMaterialCode === null && textOrNull(data.comp_batch) !== null) {
-            compMaterialCode = await findCompMaterialCodeFromBatch(data.comp_batch, client);
-        }
 
         const inserted = [];
 

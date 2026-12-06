@@ -1,5 +1,5 @@
 import pool from "../../db/postgres.js";
-import { insertSapTransaction } from "../sap_integrate/sap_transaction/sap_transaction_insert.service.js";
+import { insertSapTransaction } from "../sap_integrate/sap_transaction/sap_transaction_insert.service_1.js";
 
 // export const drawEntryS = async (payload) => {
 //     const client = await pool.connect();
