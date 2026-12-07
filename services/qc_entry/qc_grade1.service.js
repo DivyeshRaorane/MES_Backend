@@ -137,6 +137,11 @@ const topBottomPairs = [
   { top: 'curl_defection_top', bottom: 'curl_defection_bottom' }
 ];
 
+// MECH grades: grade name ends with MECH / mech / Mech (e.g. A2MECH, DMECH)
+function isMechGrade(grade) {
+  return (grade || '').toString().trim().slice(-4).toUpperCase() === 'MECH';
+}
+
 // Helper to determine if a specific string parameter represents a Top/Bottom rule group
 function isTopBottomParameter(paramName) {
   return topBottomPairs.some(pair => pair.top === paramName || pair.bottom === paramName);
@@ -193,6 +198,7 @@ async function findMbendSampleBobbin(client, bobbinNo) {
 
 // 3. Core Validation Engine Function
 export async function validateBobbinQC(bobbinNo) {
+  
   const client = await pool.connect();
 
   try {
@@ -205,8 +211,12 @@ export async function validateBobbinQC(bobbinNo) {
     }
 
     // Stop here if this bobbin is marked for OTDR retest
-    if (await isRetestRequired(client, bobbinNo)) {
-      return { status: 'ERROR', message: 'This bobbin Need To Retest on OTDR' };
+    const retestInfo = await isRetestRequired(client, bobbinNo);
+    if (retestInfo.isRetest) {
+      return { 
+        status: 'ERROR', 
+        message: `This bobbin Need To Retest on OTDR${retestInfo.remark ? ` - Reason: ${retestInfo.remark}` : ''}` 
+      };
     }
 
 
@@ -286,6 +296,9 @@ else {
       bothSidesPresentMap[pair.top] = bothPresent;
       bothSidesPresentMap[pair.bottom] = bothPresent;
     }
+
+    // Snapshot of raw measured values (before top/bottom copy). MECH grades are checked against this.
+    const rawMeasurement = { ...measurement };
 
     if (!fullCheck) {
       for (const pair of topBottomPairs) {
@@ -374,10 +387,16 @@ else {
     let totalChecksPerformed = 0;
     let finalMatchedTier = null;
     let validationFailureLog = null;
+    const previousTierFailures = []; // failures of tiers checked before the matched tier (returned on PASSED only)
 
     // C. OUTER LOOP: Iterate over each Priority Tier (Grade A+, Grade A, etc.)
     for (const tier of specificationTiers) {
       let tierPassed = true;
+
+      // MECH grades must not use copied top/bottom values
+      const isMechTier = isMechGrade(tier.grade);
+      const source = isMechTier ? rawMeasurement : measurement;
+      const tierBorrowed = isMechTier ? new Set() : borrowedFields;
 
     
 
@@ -394,7 +413,7 @@ else {
 
       // If any mandatory parameter of this tier is still missing (after top-bottom sync),
       // stop and tell the operator what to test.
-      const tierMissingParameters = parametersToCheck.filter(paramName => isEmpty(measurement[paramName]));
+      const tierMissingParameters = parametersToCheck.filter(paramName => isEmpty(source[paramName]));
 
       if (tierMissingParameters.length > 0) {
         return {
@@ -412,7 +431,7 @@ else {
         
         totalChecksPerformed++;
 
-        const measuredValue = parseFloat(measurement[paramName]);
+        const measuredValue = parseFloat(source[paramName]);
         const minAllowed = parseFloat(tier[`min_${paramName}`]);
         const maxAllowed = parseFloat(tier[`max_${paramName}`]);
 
@@ -434,8 +453,8 @@ else {
           let notice;
 
           if (pairForParam) {
-            const topBorrowed = borrowedFields.has(pairForParam.top);
-            const bottomBorrowed = borrowedFields.has(pairForParam.bottom);
+            const topBorrowed = tierBorrowed.has(pairForParam.top);
+            const bottomBorrowed = tierBorrowed.has(pairForParam.bottom);
 
             if (topBorrowed) {
               effectiveFailedParameter = pairForParam.bottom; // bottom holds the real measurement
@@ -454,7 +473,7 @@ else {
           // Recompute measured_value/allowed_range against the field we're actually
           // reporting (identical value to paramName's when borrowed, since that's the
           // whole point of borrowing — this just keeps the range tied to the right field).
-          const reportedValue = parseFloat(measurement[effectiveFailedParameter]);
+          const reportedValue = parseFloat(source[effectiveFailedParameter]);
           const reportedMin = parseFloat(tier[`min_${effectiveFailedParameter}`]);
           const reportedMax = parseFloat(tier[`max_${effectiveFailedParameter}`]);
 
@@ -466,10 +485,12 @@ else {
             allowed_range: `[${isNaN(reportedMin) ? '-∞' : reportedMin} to ${isNaN(reportedMax) ? '+∞' : reportedMax}]`,
             recommendation: notice,
             ...(pairForParam && {
-              top_value: `${measurement[pairForParam.top]} (${borrowedFields.has(pairForParam.top) ? 'borrowed' : 'tested'})`,
-              bottom_value: `${measurement[pairForParam.bottom]} (${borrowedFields.has(pairForParam.bottom) ? 'borrowed' : 'tested'})`
+              top_value: `${source[pairForParam.top]} (${tierBorrowed.has(pairForParam.top) ? 'borrowed' : 'tested'})`,
+              bottom_value: `${source[pairForParam.bottom]} (${tierBorrowed.has(pairForParam.bottom) ? 'borrowed' : 'tested'})`
             })
           };
+
+          previousTierFailures.push({ ...validationFailureLog, product_type: tier.product_type });
 
           break;
         }
@@ -512,6 +533,13 @@ else {
           if (!validateMbend(measurement, tier)) {
 
             // Skip this tier and continue checking G652D250
+            previousTierFailures.push({
+              grade_checked: tier.grade,
+              priority: tier.priority,
+              product_type: tier.product_type,
+              failed_parameter: 'MBEND',
+              recommendation: 'MBend values out of range'
+            });
             continue;
           }
         }
@@ -529,7 +557,7 @@ else {
     if (finalMatchedTier) {
 
       // --- NEW LOGIC: If passing and values were borrowed, update the table ---
-      if (synchronizedPairsToUpdate.length > 0) {
+      if (synchronizedPairsToUpdate.length > 0 && !isMechGrade(finalMatchedTier.grade)) {
         let updateFields = [];
         let queryParams = [bobbinNo];
         let placeholderIndex = 2;
@@ -556,7 +584,8 @@ else {
         matched_priority: finalMatchedTier.priority,
         metrics: { total_checks_performed: totalChecksPerformed },
         missing_parameters: missingParameters, // NEW: params null/missing after top-bottom sync, excluded from grade check
-        failure_details: null
+        failure_details: null,
+        previous_failures: previousTierFailures // failures of higher-priority tiers checked before the matched grade
       };
     } else {
       return {
@@ -565,7 +594,8 @@ else {
         matched_priority: null,
         metrics: { total_checks_performed: totalChecksPerformed },
         missing_parameters: missingParameters, // NEW: params null/missing after top-bottom sync, excluded from grade check
-        failure_details: validationFailureLog
+        failure_details: validationFailureLog,
+        previous_failures: previousTierFailures // all tiers that failed, in the order checked
       };
     }
 

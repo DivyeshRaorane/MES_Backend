@@ -1,4 +1,5 @@
 import pool from "../../db/postgres.js";
+import { getReportAccess, canSeeFunctionSections, normFunctionSection } from "../permission/report_section_access.js";
 
 // ─── Shared constants & helpers (multi-function reports) ─────────────────────
 
@@ -541,79 +542,27 @@ export const deleteReportS = async (id) => {
 // ─── 10. User Reports (filtered by section/permissions) ──────────────────────
 
 export const getUserReportsS = async (user, sectionFilter) => {
-    let query;
-    let values = [];
+    // Permission-based section access (department does not matter):
+    // a user sees every report of a section when they hold that section's
+    // permission. Admin sees all. See services/permission/report_section_access.js.
+    const access = await getReportAccess(user);
+    const wanted = sectionFilter ? normFunctionSection(sectionFilter) : null;
 
-    // Admin users see all active reports
-    if (user.role === 'admin' || user.is_admin) {
-        if (sectionFilter) {
-            // Match if the comma-separated section column contains the filter value
-            // Using: section LIKE '%Draw%' style, but safer with word boundary via regex or split
-            query = `
-                SELECT * FROM function_reports
-                WHERE is_active = true AND deleted_at IS NULL
-                  AND (',' || section || ',') LIKE '%,' || $1 || ',%'
-                ORDER BY section, report_name;
-            `;
-            values = [sectionFilter];
-        } else {
-            query = `
-                SELECT * FROM function_reports
-                WHERE is_active = true AND deleted_at IS NULL
-                ORDER BY section, report_name;
-            `;
-        }
-    } else {
-        // Non-admin: filter by user's department matching any value in the section column
-        const userDepartments = user.departments || user.department
-            ? (Array.isArray(user.departments) ? user.departments : [user.department])
-            : [];
+    if (wanted && !access.all && !access.functionSections.has(wanted)) return [];
 
-        if (sectionFilter) {
-            if (userDepartments.length > 0) {
-                // Must match sectionFilter AND user must have access
-                // Build dynamic OR conditions for user department access
-                const deptConditions = userDepartments.map((_, i) => `(',' || section || ',') LIKE '%,' || $${i + 2} || ',%'`).join(' OR ');
-                query = `
-                    SELECT * FROM function_reports
-                    WHERE is_active = true AND deleted_at IS NULL
-                      AND (',' || section || ',') LIKE '%,' || $1 || ',%'
-                      AND (${deptConditions})
-                    ORDER BY section, report_name;
-                `;
-                values = [sectionFilter, ...userDepartments];
-            } else {
-                query = `
-                    SELECT * FROM function_reports
-                    WHERE is_active = true AND deleted_at IS NULL
-                      AND (',' || section || ',') LIKE '%,' || $1 || ',%'
-                    ORDER BY section, report_name;
-                `;
-                values = [sectionFilter];
-            }
-        } else {
-            if (userDepartments.length > 0) {
-                // Match if any of user's departments appears in the section column
-                const deptConditions = userDepartments.map((_, i) => `(',' || section || ',') LIKE '%,' || $${i + 1} || ',%'`).join(' OR ');
-                query = `
-                    SELECT * FROM function_reports
-                    WHERE is_active = true AND deleted_at IS NULL
-                      AND (${deptConditions})
-                    ORDER BY section, report_name;
-                `;
-                values = [...userDepartments];
-            } else {
-                query = `
-                    SELECT * FROM function_reports
-                    WHERE is_active = true AND deleted_at IS NULL
-                    ORDER BY section, report_name;
-                `;
-            }
-        }
-    }
+    const result = await pool.query(`
+        SELECT * FROM function_reports
+        WHERE is_active = true AND deleted_at IS NULL
+        ORDER BY section, report_name;
+    `);
 
-    const result = await pool.query(query, values);
-    return result.rows.map(normalizeReportSections);
+    return result.rows
+        .map(normalizeReportSections)
+        .filter((report) => {
+            const sections = report.section_ids.map(normFunctionSection);
+            if (wanted && !sections.includes(wanted)) return false;
+            return canSeeFunctionSections(access, report.section_ids);
+        });
 };
 
 // ─── 11. Execute Report Function ─────────────────────────────────────────────
@@ -656,7 +605,12 @@ const buildSheetName = (title, index, used) => {
     return name;
 };
 
-export const executeReportS = async (id, params = {}) => {
+/**
+ * @param {object} user  the caller (req.user). When given, the caller must be
+ *   allowed to see at least one of the report's sections (admin always is).
+ *   Every HTTP route passes it; leave it out only for trusted internal calls.
+ */
+export const executeReportS = async (id, params = {}, user = undefined) => {
     // 1. Fetch report registration
     const report = await getReportByIdS(id);
     if (!report) {
@@ -664,6 +618,14 @@ export const executeReportS = async (id, params = {}) => {
     }
     if (!report.is_active) {
         throw new ReportError(`Report "${report.report_name}" is inactive.`);
+    }
+
+    // 1b. Section permission check (same rule as the report list)
+    if (user !== undefined) {
+        const access = await getReportAccess(user);
+        if (!canSeeFunctionSections(access, report.section_ids)) {
+            throw new ReportError("Access denied: you don't have permission for this report's section.", 403);
+        }
     }
 
     const type = report.report_type || 'single';

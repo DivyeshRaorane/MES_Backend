@@ -33,13 +33,22 @@ export const fetchBobbinQcS = async (bobbin_no) => {
     // so they can be surfaced as top-level fields in the response data object, alongside optical_length.
     let fiberLengthVal = null;
     let fiberColorVal = null;
+    let draw_tower_no = null;
+    let pt_machine_no = null;
+    let coating_type = null;
+    let is_d2 = null; // used for rew_enabled
     try {
         const fiberLengthRes = await pool.query(
-            `SELECT fiber_length, fiber_color FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+            `SELECT fiber_length, fiber_color,tower_no,pt_machine_no, coating_type, is_d2 FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
         );
         fiberLengthVal = fiberLengthRes.rows[0]?.fiber_length ?? null;
         fiberColorVal = fiberLengthRes.rows[0]?.fiber_color ?? null;
+        draw_tower_no = fiberLengthRes.rows[0]?.tower_no ?? null;
+        pt_machine_no = fiberLengthRes.rows[0]?.pt_machine_no ?? null;
+        coating_type = fiberLengthRes.rows[0]?.coating_type ?? null;
+        is_d2 = fiberLengthRes.rows[0]?.is_d2 ?? null;
+
     } catch (fiberLenErr) {
         console.error(`[fetchBobbinQcS] fiber_length/fiber_color fetch error for ${bobbin_no}:`, fiberLenErr.message);
     }
@@ -52,9 +61,19 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         const hasTempGrade = tempGrade !== null && tempGrade !== undefined && String(tempGrade).trim() !== '';
         const hasFinalGrade = finalGrade !== null && finalGrade !== undefined && String(finalGrade).trim() !== '';
 
+        // True when temp's final_grade is REW or FAIL (trimmed, case-insensitive).
+        const normalizedFinalGrade = hasFinalGrade ? String(finalGrade).trim().toUpperCase() : '';
+        const isRewOrFail = normalizedFinalGrade === 'REW' || normalizedFinalGrade === 'FAIL';
+
         if (hasFinalGrade) {
             const existsInFinal = await pool.query(`SELECT bobbin_no FROM qc_entry WHERE bobbin_no = $1`, [bobbin_no]);
-            if (existsInFinal.rows.length === 0) {
+            // Copy temp -> qc_entry when:
+            //   - no qc_entry row exists yet (original behavior), OR
+            //   - a qc_entry row already exists but temp's final_grade is REW or FAIL
+            //     (REW/FAIL overrides the "already finalized" guard and overwrites the
+            //      row via the ON CONFLICT upsert below).
+            const notFinalizedYet = existsInFinal.rows.length === 0;
+            if (notFinalizedYet || isRewOrFail) {
                 // Copy qc_entry_temp data into qc_entry
                 const tempRow = tempCheck.rows[0];
                 const excludeFields = ['created_at', 'updated_at', 'logged_in_user'];
@@ -70,10 +89,10 @@ export const fetchBobbinQcS = async (bobbin_no) => {
                 );
 
                 // Stamp final_grade_date on the qc_entry row we just created
-                await pool.query(
-                    `UPDATE qc_entry SET final_grade_date = NOW() WHERE bobbin_no = $1`,
-                    [bobbin_no]
-                );
+                //await pool.query(
+                //    `UPDATE qc_entry SET final_grade_date = NOW() WHERE bobbin_no = $1`,
+                //    [bobbin_no]
+                //);
             }
         }
 
@@ -100,14 +119,19 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         const qcFinalGrade = qcEntry.rows[0].final_grade;
         const qcHasFinalGrade = qcFinalGrade !== null && qcFinalGrade !== undefined && String(qcFinalGrade).trim() !== '';
 
+        // REW is allowed only when final_grade is empty AND D2 is done.
+        // is_d2 false / null (or lookup failed) -> rew_enabled = false.
+        const isD2Done = is_d2 === true;
+        const rewEnabled = !qcHasFinalGrade && isD2Done;
+
         const data1 = await safeGetBobbinStatus(bobbin_no);
 
         return {
             success: true,
             source: "final",
             editable: false,
-            rew_enabled: !qcHasFinalGrade,
-            data: { ...qcEntry.rows[0], fiber_length: fiberLengthVal, fiber_color: fiberColorVal },
+            rew_enabled: rewEnabled,
+            data: { ...qcEntry.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
             data1
         };
     }
@@ -166,15 +190,14 @@ export const fetchBobbinQcS = async (bobbin_no) => {
 
     // Re-fetch qc_entry_temp so the returned data reflects any values just calculated above
     const qcTempFinal = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
-    console.log("qc data:", qcTempFinal.rows[0])
-
+    
     const data1 = await safeGetBobbinStatus(bobbin_no);
 
     return {
         success: true,
         source: "temp",
         editable: true,
-        data: { ...qcTempFinal.rows[0], fiber_length: fiberLengthVal, fiber_color: fiberColorVal },
+        data: { ...qcTempFinal.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
         data1
     };
 };
@@ -390,6 +413,17 @@ export const submitQcEntryS = async (payload) => {
         // ACTION: final_grade (promote temp_grade to final)
         // ═══════════════════════════════════════════
         if (action === 'final_grade') {
+            // Bobbins marked for H2 are not eligible for final grade
+            const h2Check = await client.query(
+                `SELECT for_h2 FROM bobbin_entries WHERE bobbin_no = $1`,
+                [bobbin_no]
+            );
+
+            if (h2Check.rows[0]?.for_h2 === true) {
+                await client.query("ROLLBACK");
+                return { success: false, message: "Bobbin is marked for H2, not eligible for final grade" };
+            }
+
             // Get temp_grade from qc_entry_temp
             const tempResult = await client.query(
                 `SELECT temp_grade FROM qc_entry_temp WHERE bobbin_no = $1`,
@@ -616,9 +650,9 @@ export const ptCheckByBobbinS = async (bobbin_no) => {
         return {
             success: true,
             found: true,
-            full_check: true,
-            is_sample: true,
-            full_mbend: true,
+            full_check: false,
+            is_sample: false,
+            full_mbend: false,
             product_type: row.product_type,
             bobbin_fid: row.bobbin_fid,
             flaw_rewind_instr: null,
@@ -775,6 +809,9 @@ export const flawRewindS = async (payload) => {
 
         // 4. Insert into fg_rewind (only if not already present)
         const rewType = (p1 && p2) ? 'CUT' : 'REWINDING';
+        // Same lock key as the rewinding scan (rewinding.service.js lockFgRewindKey):
+        // no two requests can create two fg_rewind rows for this bobbin.
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('fg_rewind:' || $1))`, [bobbin_no]);
         const fgExists = await client.query(
             `SELECT 1 FROM fg_rewind WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
@@ -934,6 +971,29 @@ export const gradeBulkTempS = async (bobbin_nos) => {
                     });
                     break;
                 }
+                // Top/bottom gate (qc_grade.service.js): not graded, operator action needed.
+                // REW is only reported here — it is NOT saved automatically.
+                case "TEST_OTHER_SIDE":
+                case "REW": {
+                    results.push({
+                        bobbin_no,
+                        status: validation.status,
+                        message: validation.message,
+                        pairs: validation.pairs,
+                    });
+                    break;
+                }
+                // Optical length outside the fiber_length window: operator chooses REW or FAIL.
+                // Nothing is saved automatically.
+                case "LENGTH_REW": {
+                    results.push({
+                        bobbin_no,
+                        status: "LENGTH_REW",
+                        message: validation.message,
+                        length_check: validation.length_check,
+                    });
+                    break;
+                }
                 case "ERROR":
                 case "CRITICAL_ERROR":
                 default: {
@@ -961,6 +1021,9 @@ export const gradeBulkTempS = async (bobbin_nos) => {
         failed: results.filter((r) => r.status === "FAILED").length,
         missing: results.filter((r) => r.status === "MISSING_DATA").length,
         mbend_required: results.filter((r) => r.status === "MBEND_REQUIRED").length,
+        test_other_side: results.filter((r) => r.status === "TEST_OTHER_SIDE").length,
+        rew: results.filter((r) => r.status === "REW").length,
+        length_rew: results.filter((r) => r.status === "LENGTH_REW").length,
         skipped: results.filter(
             (r) => r.status === "SKIPPED_NO_TEST" || r.status === "SKIPPED_HAS_GRADE"
         ).length,
@@ -1003,6 +1066,7 @@ export const getPendingTempGradeS = async () => {
  *   2. Its temp_grade is set (NOT NULL and not an empty string).
  *   3. Its final_grade is empty (NULL or empty string) in qc_entry_temp.
  *   4. It does NOT exist in qc_entry (not already finalized/moved).
+ *   5. bobbin_entries.is_pv is true for this bobbin_no.
  *
  * Note: qc_entry_temp has no matcode column in this DB, so only product_type is
  * returned alongside bobbin_no / temp_grade (matcode was optional in the spec).
@@ -1022,6 +1086,11 @@ export const getPendingFinalSubmitS = async () => {
             AND (t.final_grade IS NULL OR TRIM(t.final_grade::text) = '')
             AND NOT EXISTS (
                 SELECT 1 FROM qc_entry q WHERE q.bobbin_no = t.bobbin_no
+            )
+            AND EXISTS (
+                SELECT 1 FROM bobbin_entries b
+                 WHERE b.bobbin_no = t.bobbin_no
+                   AND b.is_pv = true
             )
           ORDER BY t.bobbin_no`
     );
@@ -1056,6 +1125,16 @@ export const submitFinalQcS = async (bobbin_no) => {
             return { success: false, message: "Bobbin not found in qc_entry_temp." };
         }
 
+        // PV check: only bobbins with is_pv = true in bobbin_entries may be submitted
+        const pvRes = await client.query(
+            `SELECT 1 FROM bobbin_entries WHERE bobbin_no = $1 AND is_pv = true LIMIT 1`,
+            [bobbin_no]
+        );
+        if (pvRes.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return { success: false, message: "Bobbin is not PV (is_pv is not true)." };
+        }
+
         const tempRow = tempRes.rows[0];
         const tempGrade = tempRow.temp_grade;
         const finalGrade = tempRow.final_grade;
@@ -1088,9 +1167,9 @@ export const submitFinalQcS = async (bobbin_no) => {
             values
         );
 
-        // Sync temp_grade into bobbin_entries against bobbin_no
+        // Sync temp_grade into bobbin_entries against bobbin_no and stamp submit_date
         await client.query(
-            `UPDATE bobbin_entries SET temp_grade = $2 WHERE bobbin_no = $1`,
+            `UPDATE bobbin_entries SET temp_grade = $2, submit_date = NOW() WHERE bobbin_no = $1`,
             [bobbin_no, tempGrade]
         );
 

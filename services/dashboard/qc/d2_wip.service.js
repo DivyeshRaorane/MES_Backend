@@ -2,8 +2,9 @@ import pool from "../../../db/postgres.js";
 
 /**
  * D2 WIP — two views:
- * 1. Waiting for D2: bobbin_entries where is_pv = true AND is_d2 = false
- *    (total km + bobbin count + per-tower breakdown).
+ * 1. Waiting for D2: bobbin_entries where is_qc_out = false (NULL = false), is_pv = true,
+ *    is_d2 = false, d2_issue = false (not yet issued to a chamber, so no double count with view 2)
+ *    and temp_grade not 'REW' / 'FAIL' (total km + bobbin count + per-tower breakdown).
  * 2. Inside D2 chambers: d2_issue rows with d2_end_date IS NULL, grouped by
  *    chamber (bobbin count + km, joined back to bobbin_entries).
  */
@@ -13,16 +14,22 @@ export const getD2WipS = async () => {
       `SELECT COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS total_km
          FROM bobbin_entries be
-        WHERE be.is_pv = true
-          AND be.is_d2 = false`
+        WHERE COALESCE(be.is_qc_out, false) = false
+          AND be.is_pv = true
+          AND be.is_d2 = false
+          AND COALESCE(be.d2_issue, false) = false
+          AND COALESCE(UPPER(TRIM(be.temp_grade)), '') NOT IN ('REW', 'FAIL')`
     ),
     pool.query(
       `SELECT be.tower_no,
               COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS km
          FROM bobbin_entries be
-        WHERE be.is_pv = true
+        WHERE COALESCE(be.is_qc_out, false) = false
+          AND be.is_pv = true
           AND be.is_d2 = false
+          AND COALESCE(be.d2_issue, false) = false
+          AND COALESCE(UPPER(TRIM(be.temp_grade)), '') NOT IN ('REW', 'FAIL')
         GROUP BY be.tower_no
         ORDER BY km DESC`
     ),

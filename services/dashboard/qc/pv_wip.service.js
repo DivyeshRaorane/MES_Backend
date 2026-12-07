@@ -1,10 +1,10 @@
 import pool from "../../../db/postgres.js";
 
 /**
- * PV WIP — bobbins waiting for the PV test:
- *   - present in qc_entry_temp (QC in progress/done)
- *   - final_grade is NOT 'REW' and NOT 'FAIL' (null allowed)
- *   - is_pv = false in bobbin_entries (PV not yet done)
+ * PV WIP — bobbins in bobbin_entries waiting for the PV test:
+ *   - not QC-out (is_qc_out = false; NULL treated as false)
+ *   - is_pv = false (PV not yet done)
+ *   - temp_grade is set (not null/blank) and is NOT 'REW' / 'FAIL'
  * - total_km : SUM(fiber_length)
  * - bobbins  : count
  * - towers   : per-tower breakdown
@@ -15,22 +15,20 @@ export const getPvWipS = async () => {
       `SELECT COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS total_km
          FROM bobbin_entries be
-        WHERE EXISTS (
-                SELECT 1 FROM qc_entry_temp q WHERE q.bobbin_no = be.bobbin_no
-              )
-          AND COALESCE(UPPER(TRIM(be.final_grade)), '') NOT IN ('REW', 'FAIL')
-          AND be.is_pv = false`
+        WHERE COALESCE(be.is_qc_out, false) = false
+          AND be.is_pv = false
+          AND NULLIF(TRIM(be.temp_grade), '') IS NOT NULL
+          AND UPPER(TRIM(be.temp_grade)) NOT IN ('REW', 'FAIL')`
     ),
     pool.query(
       `SELECT be.tower_no,
               COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS km
          FROM bobbin_entries be
-        WHERE EXISTS (
-                SELECT 1 FROM qc_entry_temp q WHERE q.bobbin_no = be.bobbin_no
-              )
-          AND COALESCE(UPPER(TRIM(be.final_grade)), '') NOT IN ('REW', 'FAIL')
+        WHERE COALESCE(be.is_qc_out, false) = false
           AND be.is_pv = false
+          AND NULLIF(TRIM(be.temp_grade), '') IS NOT NULL
+          AND UPPER(TRIM(be.temp_grade)) NOT IN ('REW', 'FAIL')
         GROUP BY be.tower_no
         ORDER BY km DESC`
     ),

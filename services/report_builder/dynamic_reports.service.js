@@ -1,5 +1,6 @@
 ﻿import pool from "../../db/postgres.js";
 import { QueryBuilder } from "./queryBuilder.js";
+import { getReportAccess, normDynamicKey, isAdminUser } from "../permission/report_section_access.js";
 
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // HELPER: Build columns metadata for frontend table rendering
@@ -53,11 +54,8 @@ const buildColumnsMeta = (reportConfig) => {
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 export const getUserReportsS = async (user, section) => {
-    const userId = user.id || user.userId || user.emp_id;
-    const userRole = user.role;
-
     // Admin gets all active reports
-    if (userRole === 'admin') {
+    if (isAdminUser(user)) {
         if (section) {
             // Filter by section
             const result = await pool.query(`
@@ -84,11 +82,14 @@ export const getUserReportsS = async (user, section) => {
         return result.rows;
     }
 
-    // Non-admin: section-based access
-    // If a report is mapped to a section, any user who can access that section sees it.
-    // Access to the section page is already enforced by the frontend sidebar (department-based).
+    // Non-admin: permission-based section access (department does not matter).
+    // A user sees every report of a section when they hold that section's
+    // permission — see services/permission/report_section_access.js.
+    const access = await getReportAccess(user);
+
     if (section) {
-        // Show all reports mapped to this section (same as admin query)
+        if (!access.dynamicKeys.has(normDynamicKey(section))) return [];
+
         const result = await pool.query(`
             SELECT DISTINCT rm.*
             FROM report_master rm
@@ -103,7 +104,10 @@ export const getUserReportsS = async (user, section) => {
         return result.rows;
     }
 
-    // No section filter - return all active reports mapped to any section
+    // No section filter - return active reports mapped to any ALLOWED section
+    const allowedKeys = [...access.dynamicKeys];
+    if (allowedKeys.length === 0) return [];
+
     const result = await pool.query(`
         SELECT DISTINCT rm.*
         FROM report_master rm
@@ -112,16 +116,55 @@ export const getUserReportsS = async (user, section) => {
         WHERE rm.is_deleted = FALSE
         AND rm.status = 'active'
         AND rsm.disable = FALSE
+        AND UPPER(rsm.section_key) = ANY($1::text[])
         ORDER BY rm.module, rm.report_name
-    `);
+    `, [allowedKeys]);
 
     return result.rows;
+};
+
+/**
+ * Access check for opening / exporting one normal report (non-admin).
+ *  - Report mapped to one or more active sections → allowed only when the
+ *    user holds the permission of at least one of those sections.
+ *  - Report mapped to no section → fall back to the report's explicit
+ *    role/user grants in report_permissions (can_view / can_export).
+ *
+ * @param {'can_view'|'can_export'} grantColumn
+ */
+const hasDynamicReportAccess = async (reportId, user, grantColumn) => {
+    const access = await getReportAccess(user);
+    if (access.all) return true;
+
+    const mapped = await pool.query(`
+        SELECT rsm.section_key
+        FROM report_section_mapping rsm_map
+        INNER JOIN report_section_master rsm ON rsm.section_id = rsm_map.section_id
+        WHERE rsm_map.report_id = $1 AND rsm.disable = FALSE
+    `, [reportId]);
+
+    if (mapped.rows.length > 0) {
+        return mapped.rows.some((r) => access.dynamicKeys.has(normDynamicKey(r.section_key)));
+    }
+
+    const userId = user.id || user.userId || user.emp_id;
+    const column = grantColumn === 'can_export' ? 'can_export' : 'can_view';
+    const permCheck = await pool.query(`
+        SELECT 1 FROM report_permissions
+        WHERE report_id = $1 AND ${column} = TRUE
+        AND (
+            (permission_type = 'role' AND entity_id = $2)
+            OR (permission_type = 'user' AND entity_id = $3::text)
+        )
+        LIMIT 1
+    `, [reportId, user.role, String(userId)]);
+
+    return permCheck.rows.length > 0;
 };
 
 export const executeUserReportS = async (id, options, user, ipAddress) => {
     const startTime = Date.now();
     const userId = user.id || user.userId || user.emp_id;
-    const userRole = user.role;
     const { page, pageSize, filters, sorting, search, dateFrom, dateTo } = options;
 
     // Check report exists
@@ -134,32 +177,9 @@ export const executeUserReportS = async (id, options, user, ipAddress) => {
         throw new Error('Report not found');
     }
 
-    // Check permission (admin always has access)
-    if (userRole !== 'admin') {
-        // Allow access if report is mapped to any active section (section-based access)
-        const sectionAccess = await pool.query(`
-            SELECT 1 FROM report_section_mapping rsm_map
-            INNER JOIN report_section_master rsm ON rsm.section_id = rsm_map.section_id
-            WHERE rsm_map.report_id = $1 AND rsm.disable = FALSE
-            LIMIT 1
-        `, [id]);
-
-        // If no section mapping, fall back to explicit permissions
-        if (sectionAccess.rows.length === 0) {
-            const permCheck = await pool.query(`
-                SELECT 1 FROM report_permissions
-                WHERE report_id = $1 AND can_view = TRUE
-                AND (
-                    (permission_type = 'role' AND entity_id = $2)
-                    OR (permission_type = 'user' AND entity_id = $3::text)
-                )
-                LIMIT 1
-            `, [id, userRole, String(userId)]);
-
-            if (permCheck.rows.length === 0) {
-                throw new Error('Access denied');
-            }
-        }
+    // Check permission (admin always has access) — section permission based
+    if (!(await hasDynamicReportAccess(id, user, 'can_view'))) {
+        throw new Error('Access denied');
     }
 
     const reportConfig = reportResult.rows[0];
@@ -284,8 +304,6 @@ export const executeUserReportS = async (id, options, user, ipAddress) => {
 };
 
 export const executeReportForExportS = async (id, options, user) => {
-    const userId = user.id || user.userId || user.emp_id;
-    const userRole = user.role;
     const { filters, sorting, search, dateFrom, dateTo } = options;
 
     // Check report exists
@@ -298,32 +316,9 @@ export const executeReportForExportS = async (id, options, user) => {
         throw new Error('Report not found');
     }
 
-    // Check export permission
-    if (userRole !== 'admin') {
-        // Allow export if report is mapped to any active section (section-based access)
-        const sectionAccess = await pool.query(`
-            SELECT 1 FROM report_section_mapping rsm_map
-            INNER JOIN report_section_master rsm ON rsm.section_id = rsm_map.section_id
-            WHERE rsm_map.report_id = $1 AND rsm.disable = FALSE
-            LIMIT 1
-        `, [id]);
-
-        // If no section mapping, fall back to explicit permissions
-        if (sectionAccess.rows.length === 0) {
-            const permCheck = await pool.query(`
-                SELECT 1 FROM report_permissions
-                WHERE report_id = $1 AND can_export = TRUE
-                AND (
-                    (permission_type = 'role' AND entity_id = $2)
-                    OR (permission_type = 'user' AND entity_id = $3::text)
-                )
-                LIMIT 1
-            `, [id, userRole, String(userId)]);
-
-            if (permCheck.rows.length === 0) {
-                throw new Error('Export access denied');
-            }
-        }
+    // Check export permission (admin always has access) — section permission based
+    if (!(await hasDynamicReportAccess(id, user, 'can_export'))) {
+        throw new Error('Export access denied');
     }
 
     const reportConfig = reportResult.rows[0];

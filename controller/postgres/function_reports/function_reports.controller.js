@@ -13,6 +13,7 @@ import {
     getSectionsS,
     getCompatibleFunctionsS
 } from "../../../services/function_reports/function_reports.service.js";
+import { getReportAccess, canSeeFunctionSections } from "../../../services/permission/report_section_access.js";
 
 // ReportError carries its own HTTP status; other errors fall back to the given default.
 const statusOf = (error, fallback = 500) => error.statusCode || fallback;
@@ -105,6 +106,12 @@ export const getReportByIdC = async (req, res) => {
         if (!data) {
             return res.status(404).json({ success: false, message: "Report not found." });
         }
+        // Used by the user-side viewer too: non-admins only get reports of a
+        // section they have permission for (same rule as /user/reports).
+        const access = await getReportAccess(req.user);
+        if (!canSeeFunctionSections(access, data.section_ids)) {
+            return res.status(403).json({ success: false, message: "Access denied: you don't have permission for this report's section." });
+        }
         res.status(200).json({ success: true, data });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -183,7 +190,7 @@ export const executeReportC = async (req, res) => {
     try {
         const { id } = req.params;
         const params = req.body.params || {};
-        const result = await executeReportS(id, params);
+        const result = await executeReportS(id, params, req.user);
         res.status(200).json({ success: true, ...result });
     } catch (error) {
         const status = statusOf(error, error.message.includes("not found") ? 404
@@ -199,7 +206,7 @@ export const exportExcelC = async (req, res) => {
     try {
         const { id } = req.params;
         const params = req.body.params || {};
-        const result = await executeReportS(id, params);
+        const result = await executeReportS(id, params, req.user);
 
         // Build workbook
         const workbook = new ExcelJS.Workbook();
@@ -284,7 +291,7 @@ export const exportCsvC = async (req, res) => {
     try {
         const { id } = req.params;
         const params = req.body.params || {};
-        const result = await executeReportS(id, params);
+        const result = await executeReportS(id, params, req.user);
 
         // Get report name for filename
         const report = await getReportByIdS(id);

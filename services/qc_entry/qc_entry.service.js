@@ -1,5 +1,5 @@
 import pool from "../../db/postgres.js";
-import { mbendCopyS } from "./mbend_copy.service.js";
+import { mbendCopyS, MBEND_COLUMNS } from "./mbend_copy.service.js";
 import { mfdCableCutoffCalcS } from "./mfd_cable_cutoff.service.js";
 import { handleColoredBobbinQcS } from "./colored_bobbin_qc.service.js";
 import { getBobbinStatusS } from "../bobbin_status/bobbin_status.service.js";
@@ -13,6 +13,39 @@ const safeGetBobbinStatus = async (bobbin_no) => {
     } catch (statusErr) {
         console.error(`[fetchBobbinQcS] safeGetBobbinStatus error for ${bobbin_no}:`, statusErr.message);
         return null;
+    }
+};
+
+// MBend pending check — runs on every successful fetch (temp / final / REW alike).
+// If pt_entry marks this bobbin full_mbend = true AND every MBend column in
+// qc_entry_temp is null/empty, MBend testing has not been done yet.
+// Read-only and never throws: on any error it reports "not pending".
+const MBEND_PENDING_MESSAGE = "Please make Mbend Testing For This Bobbin";
+
+const checkMbendPending = async (bobbin_no) => {
+    try {
+        const ptRes = await pool.query(
+            `SELECT 1 FROM pt_entry WHERE bobbin_no = $1 AND full_mbend = true LIMIT 1`,
+            [bobbin_no]
+        );
+        if (ptRes.rows.length === 0) return { mbend_pending: false, mbend_message: null };
+
+        const tempRes = await pool.query(
+            `SELECT ${MBEND_COLUMNS.join(', ')} FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+            [bobbin_no]
+        );
+        const row = tempRes.rows[0] || {};
+        const anyValue = MBEND_COLUMNS.some(col => {
+            const v = row[col];
+            return v !== null && v !== undefined && String(v).trim() !== '';
+        });
+
+        return anyValue
+            ? { mbend_pending: false, mbend_message: null }
+            : { mbend_pending: true, mbend_message: MBEND_PENDING_MESSAGE };
+    } catch (mbendPendingErr) {
+        console.error(`[fetchBobbinQcS] checkMbendPending error for ${bobbin_no}:`, mbendPendingErr.message);
+        return { mbend_pending: false, mbend_message: null };
     }
 };
 
@@ -125,6 +158,7 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         const rewEnabled = !qcHasFinalGrade && isD2Done;
 
         const data1 = await safeGetBobbinStatus(bobbin_no);
+        const mbendPending = await checkMbendPending(bobbin_no);
 
         return {
             success: true,
@@ -132,35 +166,28 @@ export const fetchBobbinQcS = async (bobbin_no) => {
             editable: false,
             rew_enabled: rewEnabled,
             data: { ...qcEntry.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
-            data1
+            data1,
+            ...mbendPending
         };
     }
 
-    // Step 3: Check qc_entry_temp
-    let qcTemp = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
+    // Step 3: Parent copy for colored / rewound bobbins, then check qc_entry_temp.
+    // Runs whether or not a qc_entry_temp row already exists: a row may have been
+    // created by an earlier test (e.g. one parameter) before the first scan.
+    // handleColoredBobbinQcS inserts a new row, or fills ONLY the empty parameters of
+    // an existing row — values already on the child bobbin are never replaced.
+    // Normal (PT) bobbins return immediately inside it (pt_entry check).
+    try {
+        await handleColoredBobbinQcS(bobbin_no);
+    } catch (coloredErr) {
+        console.error(`[fetchBobbinQcS] handleColoredBobbinQcS error for ${bobbin_no}:`, coloredErr.message);
+    }
 
+    const qcTemp = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
     if (!qcTemp.rows[0]) {
-        // Not in qc_entry_temp — try colored-bobbin copy before giving up
-        let coloredCopied = false;
-        try {
-            const coloredRes = await handleColoredBobbinQcS(bobbin_no);
-            coloredCopied = !!(coloredRes?.success && coloredRes?.copied);
-        } catch (coloredErr) {
-            console.error(`[fetchBobbinQcS] handleColoredBobbinQcS error for ${bobbin_no}:`, coloredErr.message);
-        }
-
-        if (!coloredCopied) {
-            // Not colored, already existing, or copy failed — bobbin IS in bobbin_entries,
-            // just nothing usable in QC tables. Caller should proceed to PT/rewinding check.
-            return { success: false, in_bobbin_entries: true, message: "Record not found." };
-        }
-
-        // Colored bobbin data was copied — re-fetch qc_entry_temp and fall through to Step 4
-        qcTemp = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
-        if (!qcTemp.rows[0]) {
-            // Safety fallback — copy reported success but row still missing
-            return { success: false, in_bobbin_entries: true, message: "Record not found." };
-        }
+        // Not colored/rewound, parent data missing, or copy failed — bobbin IS in bobbin_entries,
+        // just nothing usable in QC tables. Caller should proceed to PT/rewinding check.
+        return { success: false, in_bobbin_entries: true, message: "Record not found." };
     }
 
     // qc_entry_temp is confirmed available here — sync optical_length into bobbin_entries
@@ -192,13 +219,16 @@ export const fetchBobbinQcS = async (bobbin_no) => {
     const qcTempFinal = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
     
     const data1 = await safeGetBobbinStatus(bobbin_no);
+    // Runs after mbendCopyS above, so values copied from the sample bobbin count.
+    const mbendPending = await checkMbendPending(bobbin_no);
 
     return {
         success: true,
         source: "temp",
         editable: true,
         data: { ...qcTempFinal.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
-        data1
+        data1,
+        ...mbendPending
     };
 };
 
@@ -971,6 +1001,29 @@ export const gradeBulkTempS = async (bobbin_nos) => {
                     });
                     break;
                 }
+                // Top/bottom gate (qc_grade.service.js): not graded, operator action needed.
+                // REW is only reported here — it is NOT saved automatically.
+                case "TEST_OTHER_SIDE":
+                case "REW": {
+                    results.push({
+                        bobbin_no,
+                        status: validation.status,
+                        message: validation.message,
+                        pairs: validation.pairs,
+                    });
+                    break;
+                }
+                // Optical length outside the fiber_length window: operator chooses REW or FAIL.
+                // Nothing is saved automatically.
+                case "LENGTH_REW": {
+                    results.push({
+                        bobbin_no,
+                        status: "LENGTH_REW",
+                        message: validation.message,
+                        length_check: validation.length_check,
+                    });
+                    break;
+                }
                 case "ERROR":
                 case "CRITICAL_ERROR":
                 default: {
@@ -998,6 +1051,9 @@ export const gradeBulkTempS = async (bobbin_nos) => {
         failed: results.filter((r) => r.status === "FAILED").length,
         missing: results.filter((r) => r.status === "MISSING_DATA").length,
         mbend_required: results.filter((r) => r.status === "MBEND_REQUIRED").length,
+        test_other_side: results.filter((r) => r.status === "TEST_OTHER_SIDE").length,
+        rew: results.filter((r) => r.status === "REW").length,
+        length_rew: results.filter((r) => r.status === "LENGTH_REW").length,
         skipped: results.filter(
             (r) => r.status === "SKIPPED_NO_TEST" || r.status === "SKIPPED_HAS_GRADE"
         ).length,

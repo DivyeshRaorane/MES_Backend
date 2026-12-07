@@ -1,10 +1,14 @@
 import express from "express";
 import { getQcWipC } from "../../controller/postgres/dashboard/qc/qc_wip.controller.js";
+import { getOtdrWipC } from "../../controller/postgres/dashboard/qc/otdr_wip.controller.js";
+import { getSpectralWipC } from "../../controller/postgres/dashboard/qc/spectral_wip.controller.js";
 import { getPvWipC } from "../../controller/postgres/dashboard/qc/pv_wip.controller.js";
 import { getD2WipC } from "../../controller/postgres/dashboard/qc/d2_wip.controller.js";
 import { getQc2hrsDashboardC } from "../../controller/postgres/dashboard/qc/qc_2hrs.controller.js";
 const router = express.Router();
 router.get("/dashboard/qc-wip", getQcWipC);
+router.get("/dashboard/otdr-wip", getOtdrWipC);
+router.get("/dashboard/spectral-wip", getSpectralWipC);
 router.get("/dashboard/pv-wip", getPvWipC);
 router.get("/dashboard/d2-wip", getD2WipC);
 router.get("/dashboard/qc-2hrs", getQc2hrsDashboardC);

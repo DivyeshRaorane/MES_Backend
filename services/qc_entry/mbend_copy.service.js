@@ -2,7 +2,7 @@ import pool from "../../db/postgres.js";
 import { mbendReassignS } from "./mbend_reassign.service.js";
 import { getMbendSpecS, validateSampleAgainstSpec } from "./mbend_spec.service.js";
 
-const MBEND_COLUMNS = [
+export const MBEND_COLUMNS = [
     'm_100t_50mm_1550', 'm_100t_50mm_1310', 'm_100t_50mm_1625',
     'm_100t_60mm_1550', 'm_100t_60mm_1310', 'm_100t_60mm_1625',
     'm_1t_32mm_1550', 'm_1t_32mm_1310', 'm_1t_32mm_1625',

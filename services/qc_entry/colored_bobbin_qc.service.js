@@ -388,20 +388,107 @@ const REWINDING_BOBBIN_COPY_FIELDS = [
     'm_1t_10mm_1550', 'm_1t_10mm_1310', 'm_1t_10mm_1625',
 ];
 
+const isEmptyValue = (v) => v === null || v === undefined || String(v).trim() === '';
+
+/**
+ * Writes parent QC values into the child bobbin's qc_entry_temp row.
+ * Shared by the COLORED flow and the REWINDING (MBend) flow.
+ *
+ * - No child row yet  -> INSERT a new row with every parent value that is present.
+ * - Child row exists  -> fill ONLY the parameters that are empty on the child and
+ *                        present on the parent. A value already on the child is
+ *                        kept (listed in skipped_fields), never replaced.
+ *                        bobbin_fid / product_type of an existing row are not touched.
+ * - Nothing to fill   -> no write at all (repeat scans are no-ops).
+ *
+ * Must be called inside the caller's transaction (client).
+ */
+const fillChildQcTemp = async (client, { bobbin_no, bobbin_fid, product_type, fields, parentRow }) => {
+    const existing = await client.query(
+        `SELECT ${fields.join(', ')} FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1 FOR UPDATE`,
+        [bobbin_no]
+    );
+
+    // ── No child row: insert a new one ──
+    if (existing.rows.length === 0) {
+        // qc_entry_temp.bobbin_fid is UNIQUE NOT NULL — cannot insert without it
+        if (!bobbin_fid) {
+            return { action: 'none', copied_fields: [], skipped_fields: [], reason: 'fid_missing' };
+        }
+
+        const insertColumns = ['bobbin_no', 'bobbin_fid', 'product_type'];
+        const insertValues = [bobbin_no, bobbin_fid, product_type];
+        const copied_fields = [];
+        for (const field of fields) {
+            const value = parentRow[field];
+            if (!isEmptyValue(value)) {
+                insertColumns.push(field);
+                insertValues.push(value);
+                copied_fields.push(field);
+            }
+        }
+
+        const placeholders = insertValues.map((_, i) => `$${i + 1}`).join(', ');
+        // DO NOTHING: if a parallel scan inserted the row a moment ago, keep that row.
+        const insertResult = await client.query(
+            `INSERT INTO qc_entry_temp (${insertColumns.join(', ')})
+             VALUES (${placeholders})
+             ON CONFLICT (bobbin_no) DO NOTHING`,
+            insertValues
+        );
+        if (insertResult.rowCount === 0) {
+            return { action: 'none', copied_fields: [], skipped_fields: [], reason: 'row_created_concurrently' };
+        }
+        return { action: 'inserted', copied_fields, skipped_fields: [] };
+    }
+
+    // ── Child row exists: fill only empty parameters ──
+    const childRow = existing.rows[0];
+    const copied_fields = [];
+    const skipped_fields = [];
+    for (const field of fields) {
+        if (isEmptyValue(parentRow[field])) continue;          // parent has nothing to give
+        if (!isEmptyValue(childRow[field])) {                  // child already has a value -> keep it
+            skipped_fields.push(field);
+            continue;
+        }
+        copied_fields.push(field);
+    }
+
+    if (copied_fields.length === 0) {
+        return { action: 'none', copied_fields, skipped_fields };
+    }
+
+    const setClauses = copied_fields.map((col, i) => `${col} = $${i + 1}`).join(', ');
+    const updateValues = copied_fields.map(col => parentRow[col]);
+    updateValues.push(bobbin_no);
+    await client.query(
+        `UPDATE qc_entry_temp SET ${setClauses} WHERE bobbin_no = $${updateValues.length}`,
+        updateValues
+    );
+    return { action: 'filled', copied_fields, skipped_fields };
+};
+
 /**
  * Handles QC parameter copy for derived bobbins (colored OR rewound).
  *
  * Flow:
  * 0. If bobbin is in pt_entry → skip
  * 1. If bobbin is in coloring_entry → COLORED flow (unchanged):
- *      copy COLORED_BOBBIN_COPY_FIELDS from parent QC into qc_entry_temp (insert only)
+ *      copy COLORED_BOBBIN_COPY_FIELDS from parent QC (qc_entry) into qc_entry_temp
+ *      via fillChildQcTemp (insert if missing; if present, fill only EMPTY parameters)
  * 1R. Else if bobbin is in rewinding_entry → REWINDING flow:
  *      R1. get parent_bobbin_no from rewinding_entry
  *      R2. parent must exist in bobbin_entries
- *      R3. parent MBend values from qc_entry (fallback qc_entry_temp)
+ *      R3. parent's qc_entry_temp.reason -> rew_reason_master.is_copy
+ *            is_copy = true -> FULL copy: COLORED_BOBBIN_COPY_FIELDS from parent's qc_entry_temp
+ *            otherwise      -> MBEND copy: 21 MBend columns from qc_entry (fallback qc_entry_temp)
  *      R4. child fid + product_type from bobbin_entries
- *      R5. upsert into qc_entry_temp (insert if missing, update if present)
+ *      R5. fillChildQcTemp: insert if missing; if present, fill only EMPTY columns
  * Else → not colored / not rewound → skip
+ *
+ * Both flows skip entirely when the child is already finalized in qc_entry.
+ * Both flows use fillChildQcTemp, so values already on the child are never replaced.
  */
 export const handleColoredBobbinQcS = async (bobbin_no) => {
     const client = await pool.connect();
@@ -473,25 +560,61 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
                 };
             }
 
-            // R3: Parent MBend values — qc_entry first, fallback qc_entry_temp
-            const mbendCols = REWINDING_BOBBIN_COPY_FIELDS.join(', ');
+            // R3a: Parent's qc_entry_temp row — gives the REW reason and, for a full
+            // copy, the parameter values (reason and values come from the same row).
+            const parentTempRes = await client.query(
+                `SELECT reason, ${COLORED_BOBBIN_COPY_FIELDS.join(', ')}
+                   FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+                [rew_parent_bobbin_no]
+            );
+            const parentTempRow = parentTempRes.rows[0] || null;
+            const parent_reason = isEmptyValue(parentTempRow?.reason) ? null : String(parentTempRow.reason).trim();
+
+            // R3b: rew_reason_master.is_copy for that reason (case / outer spaces ignored,
+            // matching the table's unique index). is_disable is ignored on purpose: it
+            // only hides the reason from the dropdown. Any lookup error (e.g. table not
+            // created yet) falls back to an MBend-only copy — the SAVEPOINT keeps the
+            // error from aborting this transaction.
+            let is_copy = false;
+            if (parent_reason) {
+                await client.query("SAVEPOINT rew_reason_lookup");
+                try {
+                    const reasonRes = await client.query(
+                        `SELECT is_copy FROM rew_reason_master
+                          WHERE LOWER(TRIM(reason)) = LOWER(TRIM($1)) LIMIT 1`,
+                        [parent_reason]
+                    );
+                    is_copy = reasonRes.rows[0]?.is_copy === true;
+                    await client.query("RELEASE SAVEPOINT rew_reason_lookup");
+                } catch (reasonErr) {
+                    await client.query("ROLLBACK TO SAVEPOINT rew_reason_lookup");
+                    console.error(`[ColoredBobbinQC] rew_reason_master lookup failed for reason "${parent_reason}" (MBend-only copy):`, reasonErr.message);
+                }
+            }
+
+            // R3c: Field list + parent values
+            //   is_copy = true  -> FULL copy: all COLORED_BOBBIN_COPY_FIELDS (includes the 21 MBend)
+            //                      from the parent's qc_entry_temp
+            //   otherwise       -> MBEND copy (unchanged): 21 MBend columns,
+            //                      from qc_entry first, fallback qc_entry_temp
+            const copy_mode = is_copy ? 'full' : 'mbend';
+            const rewFields = is_copy ? COLORED_BOBBIN_COPY_FIELDS : REWINDING_BOBBIN_COPY_FIELDS;
             let parentMbend = null;
             let parent_qc_source = null;
 
-            const parentFinal = await client.query(
-                `SELECT ${mbendCols} FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
-                [rew_parent_bobbin_no]
-            );
-            if (parentFinal.rows.length > 0) {
-                parentMbend = parentFinal.rows[0];
-                parent_qc_source = 'qc_entry';
+            if (is_copy) {
+                parentMbend = parentTempRow;          // exists: the reason came from it
+                parent_qc_source = 'qc_entry_temp';
             } else {
-                const parentTemp = await client.query(
-                    `SELECT ${mbendCols} FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+                const parentFinal = await client.query(
+                    `SELECT ${REWINDING_BOBBIN_COPY_FIELDS.join(', ')} FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
                     [rew_parent_bobbin_no]
                 );
-                if (parentTemp.rows.length > 0) {
-                    parentMbend = parentTemp.rows[0];
+                if (parentFinal.rows.length > 0) {
+                    parentMbend = parentFinal.rows[0];
+                    parent_qc_source = 'qc_entry';
+                } else if (parentTempRow) {
+                    parentMbend = parentTempRow;
                     parent_qc_source = 'qc_entry_temp';
                 }
             }
@@ -514,18 +637,7 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             );
             const child_fid = childInfo.rows[0]?.fid ?? null;
             const child_product_type = childInfo.rows[0]?.product_type ?? null;
-
-            // qc_entry_temp.bobbin_fid is UNIQUE NOT NULL — cannot insert without it
-            if (!child_fid) {
-                await client.query("COMMIT");
-                return {
-                    success: true,
-                    is_colored: false,
-                    is_rewinding: true,
-                    copied: false,
-                    message: "FID missing in bobbin_entries for rewound bobbin: " + bobbin_no
-                };
-            }
+            // (FID is only required when a new row must be inserted — checked in fillChildQcTemp)
 
             // R4.5: Check if rewound bobbin already finalized in qc_entry
             const existingInQcEntry = await client.query(
@@ -545,47 +657,33 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
                 };
             }
 
-            // R5: Build upsert — identity + only non-empty parent MBend values
-            const upsertColumns = ['bobbin_no', 'bobbin_fid', 'product_type'];
-            const upsertValues = [bobbin_no, child_fid, child_product_type];
-            const copied_fields = [];
-
-            for (const field of REWINDING_BOBBIN_COPY_FIELDS) {
-                const value = parentMbend[field];
-                if (value !== undefined && value !== null && value !== '') {
-                    upsertColumns.push(field);
-                    upsertValues.push(value);
-                    copied_fields.push(field);
-                }
-            }
-
-            const rewPlaceholders = upsertValues.map((_, i) => `$${i + 1}`).join(', ');
-            const updateSet = upsertColumns
-                .filter(c => c !== 'bobbin_no')
-                .map(c => `${c} = EXCLUDED.${c}`)
-                .join(', ');
-
-            const upsertResult = await client.query(
-                `INSERT INTO qc_entry_temp (${upsertColumns.join(', ')})
-                 VALUES (${rewPlaceholders})
-                 ON CONFLICT (bobbin_no) DO UPDATE SET ${updateSet}
-                 RETURNING (xmax = 0) AS inserted`,
-                upsertValues
-            );
+            // R5: Insert new row, or fill only EMPTY columns (of the chosen list) of the existing row
+            const rewFill = await fillChildQcTemp(client, {
+                bobbin_no,
+                bobbin_fid: child_fid,
+                product_type: child_product_type,
+                fields: rewFields,
+                parentRow: parentMbend
+            });
 
             // R6: Commit + return
             await client.query("COMMIT");
-            const inserted = upsertResult.rows[0]?.inserted === true;
             return {
                 success: true,
                 is_colored: false,
                 is_rewinding: true,
-                copied: true,
-                action: inserted ? 'inserted' : 'updated',
+                copied: rewFill.copied_fields.length > 0,
+                action: rewFill.action,               // 'inserted' | 'filled' | 'none'
                 parent_bobbin_no: rew_parent_bobbin_no,
                 parent_qc_source,
-                copied_fields,
-                message: `Rewound bobbin MBend parameters ${inserted ? 'inserted' : 'updated'} from parent ${rew_parent_bobbin_no}.`
+                parent_reason,
+                is_copy,
+                copy_mode,                            // 'full' | 'mbend'
+                copied_fields: rewFill.copied_fields,
+                skipped_fields: rewFill.skipped_fields,
+                message: rewFill.reason === 'fid_missing'
+                    ? "FID missing in bobbin_entries for rewound bobbin: " + bobbin_no
+                    : `Rewound bobbin (${copy_mode === 'full' ? `reason ${parent_reason}, full copy` : 'MBend only'}): ${rewFill.copied_fields.length} parameter(s) ${rewFill.action === 'inserted' ? 'inserted' : 'filled'} from parent ${rew_parent_bobbin_no}, ${rewFill.skipped_fields.length} kept (already had a value).`
             };
         }
 
@@ -601,6 +699,21 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
                 is_colored: true,
                 copied: false,
                 message: "Colored bobbin found but parent_bobbin_no is missing."
+            };
+        }
+
+        // Validate parent bobbin exists in bobbin_entries
+        const coloredParentEntry = await client.query(
+            `SELECT bobbin_no FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+            [parent_bobbin_no]
+        );
+        if (coloredParentEntry.rows.length === 0) {
+            await client.query("COMMIT");
+            return {
+                success: true,
+                is_colored: true,
+                copied: false,
+                message: "Parent bobbin not found in bobbin_entries: " + parent_bobbin_no
             };
         }
 
@@ -620,36 +733,23 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             };
         }
 
-        // Step 3: Find parent QC record
-        // Priority: qc_entry (finalized) first, then qc_entry_temp
-        let parentQcData = null;
+        // Step 3: Find parent QC record — only from qc_entry (finalized)
         const parentQcFinal = await client.query(
             `SELECT * FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`,
             [parent_bobbin_no]
         );
-        if (parentQcFinal.rows.length > 0) {
-            parentQcData = parentQcFinal.rows[0];
-        } else {
-            // Fallback to qc_entry_temp
-            const parentQcTemp = await client.query(
-                `SELECT * FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
-                [parent_bobbin_no]
-            );
-            if (parentQcTemp.rows.length > 0) {
-                parentQcData = parentQcTemp.rows[0];
-            }
-        }
 
-        if (!parentQcData) {
-            // Parent QC record not found — cannot copy
+        if (parentQcFinal.rows.length === 0) {
+            // Parent QC record not found in qc_entry — cannot copy
             await client.query("COMMIT");
             return {
                 success: true,
                 is_colored: true,
                 copied: false,
-                message: "Parent QC record not found for parent bobbin: " + parent_bobbin_no
+                message: "Parent QC record not found in qc_entry for parent bobbin: " + parent_bobbin_no
             };
         }
+        const parentQcData = parentQcFinal.rows[0];
 
         // Step 4: Get colored bobbin's identifying info from bobbin_entries
         const bobbinInfo = await client.query(
@@ -659,44 +759,26 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
         const bobbin_fid = bobbinInfo.rows.length > 0 ? bobbinInfo.rows[0].fid : null;
         const product_type = bobbinInfo.rows.length > 0 ? bobbinInfo.rows[0].product_type : null;
 
-        // Step 5: Build the UPSERT for qc_entry_temp with only configured fields
-        const insertColumns = ['bobbin_no', 'bobbin_fid', 'product_type'];
-        const insertValues = [bobbin_no, bobbin_fid, product_type];
-        const copied_fields = [];
-
-        // Add only configured QC measurement parameters from parent
-        for (const field of COLORED_BOBBIN_COPY_FIELDS) {
-            const value = parentQcData[field];
-            if (value !== undefined && value !== null && value !== '') {
-                insertColumns.push(field);
-                insertValues.push(value);
-                copied_fields.push(field);
-            }
-        }
-
-        const placeholders = insertValues.map((_, i) => `$${i + 1}`).join(', ');
-        const updateSet = insertColumns
-            .filter(c => c !== 'bobbin_no')
-            .map(c => `${c} = EXCLUDED.${c}`)
-            .join(', ');
-
-        const upsertResult = await client.query(
-            `INSERT INTO qc_entry_temp (${insertColumns.join(', ')})
-             VALUES (${placeholders})
-             ON CONFLICT (bobbin_no) DO UPDATE SET ${updateSet}
-             RETURNING (xmax = 0) AS inserted`,
-            insertValues
-        );
+        // Step 5: Insert new row, or fill only EMPTY configured parameters of the existing row
+        const colFill = await fillChildQcTemp(client, {
+            bobbin_no,
+            bobbin_fid,
+            product_type,
+            fields: COLORED_BOBBIN_COPY_FIELDS,
+            parentRow: parentQcData
+        });
 
         await client.query("COMMIT");
-        const inserted = upsertResult.rows[0]?.inserted === true;
         return {
             success: true,
             is_colored: true,
-            copied: true,
-            action: inserted ? 'inserted' : 'updated',
-            copied_fields,
-            message: `Colored bobbin QC parameters ${inserted ? 'inserted' : 'updated'} successfully.`
+            copied: colFill.copied_fields.length > 0,
+            action: colFill.action,                   // 'inserted' | 'filled' | 'none'
+            copied_fields: colFill.copied_fields,
+            skipped_fields: colFill.skipped_fields,
+            message: colFill.reason === 'fid_missing'
+                ? "FID missing in bobbin_entries for colored bobbin: " + bobbin_no
+                : `Colored bobbin QC: ${colFill.copied_fields.length} parameter(s) ${colFill.action === 'inserted' ? 'inserted' : 'filled'} from parent ${parent_bobbin_no}, ${colFill.skipped_fields.length} kept (already had a value).`
         };
     } catch (error) {
         await client.query("ROLLBACK");

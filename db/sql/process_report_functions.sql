@@ -12,7 +12,7 @@
    Rules
      * Bobbins created by rewinding (rewinding_entry child, not scrap) are NOT counted.
      * Draw yield = (drawn_length - SUM(draw_flaw_details.defect_length)) / drawn_length * 100
-     * PT yield   = (SUM(pt_entry.pt_length) - SUM(pt_length where fid IS NULL = scrap)) / SUM(pt_length) * 100
+     * PT yield   = (SUM(pt_entry.pt_length) - SUM(pt_length where fid IS NULL AND bobbin_no IS NULL = scrap)) / SUM(pt_length) * 100
      * QC yield   = (SUM(bobbin_entries.fiber_length) - SUM(fiber_length where final_grade = 'FAIL'))
                     / SUM(fiber_length) * 100
      * Preform length (km) = preform weight (kg) * 37   (1 kg = 37 km)
@@ -69,7 +69,7 @@ AS $$
     pt AS (
         SELECT p.spool_id,
                SUM(COALESCE(p.pt_length, 0)) AS tot,
-               SUM(CASE WHEN p.fid IS NULL THEN COALESCE(p.pt_length, 0) ELSE 0 END) AS scrap
+               SUM(CASE WHEN p.fid IS NULL AND p.bobbin_no IS NULL THEN COALESCE(p.pt_length, 0) ELSE 0 END) AS scrap
         FROM public.pt_entry p
         WHERE p.spool_id IN (SELECT spool_id FROM d)
         GROUP BY p.spool_id
@@ -202,7 +202,7 @@ $$;
 /* ---------------------------------------------------------------------
    3. fn_processsegment_process
       DRAW_FLAW : draw_flaw_details  (pos1/pos2 inside the spool)
-      PT_SCRAP  : pt_entry rows with no fid
+      PT_SCRAP  : pt_entry rows with no fid and no bobbin_no
       start_pos/end_pos are km along the PREFORM (spool start + position in the spool)
    --------------------------------------------------------------------- */
 DROP FUNCTION IF EXISTS public.fn_processsegment_process(date, date);
@@ -244,5 +244,5 @@ AS $$
            LEFT(COALESCE(p.pt_scrap_reason, p.rejection_reason, ''), 100)::varchar
     FROM public.pt_entry p
     JOIN d ON d.spool_id = p.spool_id
-    WHERE p.fid IS NULL;
+    WHERE p.fid IS NULL AND p.bobbin_no IS NULL;
 $$;

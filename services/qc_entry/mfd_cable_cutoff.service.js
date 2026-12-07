@@ -148,7 +148,9 @@ export const mfdCableCutoffCalcS = async (bobbin_no) => {
     const updateFields = Object.keys(updates);
 
     if (updateFields.length > 0) {
-        const setClauses = updateFields.map((col, i) => `${col} = $${i + 1}`).join(', ');
+        // COALESCE: the database re-checks "still empty?" at write time, so a value written
+        // by another scan / machine import between our SELECT and this UPDATE is kept.
+        const setClauses = updateFields.map((col, i) => `${col} = COALESCE(${col}, $${i + 1})`).join(', ');
         const values = updateFields.map(col => updates[col]);
         values.push(bobbin_no);
 

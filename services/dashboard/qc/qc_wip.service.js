@@ -1,9 +1,9 @@
 import pool from "../../../db/postgres.js";
 
 /**
- * QC WIP — bobbins waiting for QC (in bobbin_entries, not yet in qc_entry_temp).
- * - total_km : SUM(fiber_length) of pending bobbins
- * - bobbins : count of pending bobbins
+ * QC WIP — bobbins in bobbin_entries not yet QC-out (is_qc_out = false; NULL treated as false).
+ * - total_km : SUM(fiber_length) of those bobbins
+ * - bobbins : count of those bobbins
  * - towers  : per-tower breakdown (km + bobbin count) for the same set
  */
 export const getQcWipS = async () => {
@@ -12,18 +12,14 @@ export const getQcWipS = async () => {
       `SELECT COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS total_km
          FROM bobbin_entries be
-        WHERE NOT EXISTS (
-          SELECT 1 FROM qc_entry_temp q WHERE q.bobbin_no = be.bobbin_no
-        )`
+        WHERE COALESCE(be.is_qc_out, false) = false`
     ),
     pool.query(
       `SELECT be.tower_no,
               COUNT(*)::bigint AS bobbins,
               COALESCE(SUM(be.fiber_length), 0)::numeric AS km
          FROM bobbin_entries be
-        WHERE NOT EXISTS (
-          SELECT 1 FROM qc_entry_temp q WHERE q.bobbin_no = be.bobbin_no
-        )
+        WHERE COALESCE(be.is_qc_out, false) = false
         GROUP BY be.tower_no
         ORDER BY km DESC`
     ),

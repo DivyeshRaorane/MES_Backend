@@ -66,36 +66,26 @@ function qualifiesForSecondaryProduct(measurement) {
 
 }
 
+// for D to A1 conversion: MBend parameters (add all MBend parameters here)
+const MBEND_FIELDS = [
+  'm_1t_20mm_1550',
+  'm_1t_20mm_1625',
+  'm_10t_30mm_1625',
+  'm_1t_32mm_1550'
+];
+
 // for D to A1 conversion
 function hasMbendValues(measurement) {
-
-  const mbendFields = [
-   'm_1t_20mm_1550',
-    'm_1t_20mm_1625',
-    'm_10t_30mm_1625',
-    'm_1t_32mm_1550'
-    // Add all MBend parameters here
-  ];
-
-  return mbendFields.every(field => {
+  return MBEND_FIELDS.every(field => {
     const value = measurement[field];
     return value !== null && value !== undefined && value !== '';
   });
-
 }
 
 //For D to A1 Conversion
 function validateMbend(measurement, gradeSpec) {
 
-  const mbendFields = [
-    'm_1t_20mm_1550',
-    'm_1t_20mm_1625',
-    'm_10t_30mm_1625',
-    'm_1t_32mm_1550'
-    // Add all MBend parameters here
-  ];
-
-  for (const field of mbendFields) {
+  for (const field of MBEND_FIELDS) {
 
     const measured = parseFloat(measurement[field]);
 
@@ -142,25 +132,214 @@ function isMechGrade(grade) {
   return (grade || '').toString().trim().slice(-4).toUpperCase() === 'MECH';
 }
 
-// Helper to determine if a specific string parameter represents a Top/Bottom rule group
-function isTopBottomParameter(paramName) {
-  return topBottomPairs.some(pair => pair.top === paramName || pair.bottom === paramName);
+const isEmpty = (v) => (v === null || v === undefined || v === '');
+
+// Base parameter name of a pair, e.g. clad_dia_top -> clad_dia
+const pairBaseName = (pair) => pair.top.replace(/_top$/, '');
+
+// Top/bottom rules apply ONLY to pairs where BOTH sides are mandatory for the grade.
+// If only one side is mandatory, that side is a normal single parameter (no copy, no popup, no REW).
+function getBothMandatoryPairs(mandatoryParams) {
+  const set = new Set(mandatoryParams);
+  return topBottomPairs.filter(pair => set.has(pair.top) && set.has(pair.bottom));
 }
 
-// Helper: returns true if qc_entry_temp.status for this bobbin is 'RETEST' (OTDR retest pending)
-async function isRetestRequired(client, bobbinNo) {
-  const statusRes = await client.query(
-    `SELECT status, remark FROM qc_entry_temp WHERE bobbin_no = $1`,
-    [bobbinNo]
-  );
+// Build the values to grade one tier with: the raw values, plus top<->bottom copy for
+// BOTH-mandatory pairs where only one side was tested (when copying is allowed).
+function buildTierSource(rawMeasurement, bothPairs, allowCopy) {
+  const source = { ...rawMeasurement };
+  const borrowed = new Map(); // field -> copied value
 
-  const status = (statusRes.rows[0]?.status || '').toString().trim().toUpperCase();
-  const retest_remark = (statusRes.rows[0]?.remark || '').trim().toUpperCase();
+  if (allowCopy) {
+    for (const pair of bothPairs) {
+      const topVal = rawMeasurement[pair.top];
+      const bottomVal = rawMeasurement[pair.bottom];
 
- return {
-  isRetest: status === 'RETEST',
-  remark: retest_remark 
-};
+      if (isEmpty(bottomVal) && !isEmpty(topVal)) {
+        source[pair.bottom] = topVal;
+        borrowed.set(pair.bottom, topVal);
+      } else if (isEmpty(topVal) && !isEmpty(bottomVal)) {
+        source[pair.top] = bottomVal;
+        borrowed.set(pair.top, bottomVal);
+      }
+    }
+  }
+
+  return { source, borrowed };
+}
+
+// Check one value against a tier's min/max for that field
+function checkRange(value, tier, field) {
+  const measured = parseFloat(value);
+  const min = parseFloat(tier[`min_${field}`]);
+  const max = parseFloat(tier[`max_${field}`]);
+  const pass = (isNaN(min) || measured >= min) && (isNaN(max) || measured <= max);
+  return {
+    pass,
+    measured,
+    allowed_range: `[${isNaN(min) ? '-∞' : min} to ${isNaN(max) ? '+∞' : max}]`
+  };
+}
+
+// Gate run before MECH grades (when no normal grade passed).
+// Checks the REAL (not copied) top/bottom values of every BOTH-mandatory pair against
+// the reference (loosest normal) grade:
+//   - one side tested and it fails          -> TEST_OTHER_SIDE
+//   - both tested, one passes, one fails    -> REW
+//   - both tested and both fail             -> no stop, go to MECH
+// If any other (non-pair) mandatory parameter fails the reference grade, testing the
+// other side cannot rescue a normal grade, so the gate is skipped and MECH is checked.
+function runTopBottomGate(rawMeasurement, refTier, mandatoryParams, previousTierFailures, totalChecksPerformed) {
+  const bothPairs = getBothMandatoryPairs(mandatoryParams);
+  if (bothPairs.length === 0) return null;
+
+  const pairFields = new Set(bothPairs.flatMap(p => [p.top, p.bottom]));
+
+  for (const param of mandatoryParams) {
+    if (pairFields.has(param)) continue;
+    if (!checkRange(rawMeasurement[param], refTier, param).pass) return null;
+  }
+
+  const testOtherSide = [];
+  const rew = [];
+
+  for (const pair of bothPairs) {
+    const sides = ['top', 'bottom'].map(side => {
+      const field = pair[side];
+      const tested = !isEmpty(rawMeasurement[field]);
+      const result = tested ? checkRange(rawMeasurement[field], refTier, field) : null;
+      return { side, field, tested, value: tested ? result.measured : null, pass: tested && result.pass, allowed_range: checkRange(null, refTier, field).allowed_range };
+    });
+    const [top, bottom] = sides;
+
+    if (top.tested !== bottom.tested) {
+      const tested = top.tested ? top : bottom;
+      const other = top.tested ? bottom : top;
+      if (!tested.pass) {
+        testOtherSide.push({
+          parameter: pairBaseName(pair),
+          tested_side: tested.side,
+          tested_field: tested.field,
+          tested_value: tested.value,
+          allowed_range: tested.allowed_range,
+          test_side: other.side,
+          test_field: other.field
+        });
+      }
+    } else if (top.tested && bottom.tested && top.pass !== bottom.pass) {
+      rew.push({
+        parameter: pairBaseName(pair),
+        failed_side: top.pass ? 'bottom' : 'top',
+        top: { field: top.field, value: top.value, result: top.pass ? 'PASS' : 'FAIL', allowed_range: top.allowed_range },
+        bottom: { field: bottom.field, value: bottom.value, result: bottom.pass ? 'PASS' : 'FAIL', allowed_range: bottom.allowed_range }
+      });
+    }
+  }
+
+  const base = {
+    matched_grade: null,
+    matched_priority: null,
+    reference_grade: refTier.grade,
+    metrics: { total_checks_performed: totalChecksPerformed },
+    missing_parameters: [],
+    failure_details: null,
+    previous_failures: previousTierFailures
+  };
+
+  // Ask for the missing side first: the new value may change the result
+  if (testOtherSide.length > 0) {
+    const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+    return {
+      status: 'TEST_OTHER_SIDE',
+      ...base,
+      message: testOtherSide
+        .map(p => `${p.tested_field} value ${p.tested_value} failed ${p.allowed_range}. Please test ${cap(p.test_side)}.`)
+        .join(' '),
+      pairs: testOtherSide
+    };
+  }
+
+  if (rew.length > 0) {
+    return {
+      status: 'REW',
+      ...base,
+      message: rew
+        .map(p => `${p.parameter}: Top ${p.top.result} (${p.top.value}), Bottom ${p.bottom.result} (${p.bottom.value}).`)
+        .join(' ') + ' Bobbin to REW.',
+      pairs: rew
+    };
+  }
+
+  return null;
+}
+
+// Helper: is qc_entry_temp.status 'RETEST' (OTDR retest pending)? Uses the already-loaded row.
+function isRetestRequired(measurementRow) {
+  const status = (measurementRow?.status || '').toString().trim().toUpperCase();
+  const retest_remark = (measurementRow?.remark || '').toString().trim().toUpperCase();
+
+  return {
+    isRetest: status === 'RETEST',
+    remark: retest_remark
+  };
+}
+
+// Length window step (km): fiber_length is rounded down to a multiple of this
+const LENGTH_STEP = 2.1;
+const round3 = (v) => Math.round(v * 1000) / 1000;
+
+// Checks optical_length against fiber_length (PT length), from bobbin_entries.
+//   floor_length = fiber_length rounded DOWN to a multiple of 2.1 (e.g. 50.6 -> 50.4)
+//   optical_length <  floor_length         -> LENGTH_REW (no spec is checked)
+//   optical_length >= floor_length + 2.1   -> LENGTH_REW (no spec is checked)
+//   otherwise                              -> null (continue normal grading)
+// Either length missing -> MISSING_DATA.
+function checkLengthWindow(fiberLengthRaw, opticalLengthRaw) {
+  const missing = [];
+  if (isEmpty(fiberLengthRaw) || isNaN(parseFloat(fiberLengthRaw))) missing.push('fiber_length');
+  if (isEmpty(opticalLengthRaw) || isNaN(parseFloat(opticalLengthRaw))) missing.push('optical_length');
+
+  if (missing.length > 0) {
+    return {
+      status: 'MISSING_DATA',
+      matched_grade: null,
+      matched_priority: null,
+      metrics: { total_checks_performed: 0 },
+      missing_parameters: missing,
+      failure_details: null,
+      message: `Length check needs ${missing.join(' and ')} in bobbin_entries.`
+    };
+  }
+
+  const fiberLength = parseFloat(fiberLengthRaw);
+  const opticalLength = parseFloat(opticalLengthRaw);
+
+  // Small epsilon so exact multiples (e.g. 50.4 / 2.1 = 23.999999...) are not floored one step down
+  const floorLength = round3(Math.floor(fiberLength / LENGTH_STEP + 1e-9) * LENGTH_STEP);
+  const upperLength = round3(floorLength + LENGTH_STEP);
+
+  const below = opticalLength < floorLength;
+  const above = opticalLength >= upperLength;
+  if (!below && !above) return null;
+
+  return {
+    status: 'LENGTH_REW',
+    matched_grade: null,
+    matched_priority: null,
+    metrics: { total_checks_performed: 0 },
+    missing_parameters: [],
+    failure_details: null,
+    message: below
+      ? `Optical length ${opticalLength} is less than floor length ${floorLength} (fiber length ${fiberLength}). Send to REW or FAIL.`
+      : `Optical length ${opticalLength} is greater than or equal to ${upperLength} (floor length ${floorLength} + ${LENGTH_STEP}, fiber length ${fiberLength}). Send to REW or FAIL.`,
+    length_check: {
+      fiber_length: fiberLength,
+      optical_length: opticalLength,
+      floor_length: floorLength,
+      upper_length: upperLength,
+      result: below ? 'BELOW_FLOOR' : 'ABOVE_UPPER'
+    }
+  };
 }
 
 // Find which bobbin MBend must be tested on (same rule as mbend_copy.service.js)
@@ -211,7 +390,7 @@ export async function validateBobbinQC(bobbinNo) {
     }
 
     // Stop here if this bobbin is marked for OTDR retest
-    const retestInfo = await isRetestRequired(client, bobbinNo);
+    const retestInfo = isRetestRequired(measurementRes.rows[0]);
     if (retestInfo.isRetest) {
       return { 
         status: 'ERROR', 
@@ -224,7 +403,7 @@ export async function validateBobbinQC(bobbinNo) {
     const product_type = measurement.product_type;
     
     const bobbinRes = await client.query(
-    `SELECT fiber_color
+    `SELECT fiber_color, fiber_length, optical_length
      FROM bobbin_entries
      WHERE bobbin_no = $1`,
     [bobbinNo]
@@ -237,6 +416,11 @@ if (bobbinRes.rows.length === 0) {
         message: `Bobbin ${bobbinNo} not found in bobbin_entries`
     };
 }
+
+    // Length check BEFORE any spec: optical_length must lie in [floor, floor + 2.1)
+    // where floor = fiber_length (PT length) rounded down to a multiple of 2.1.
+    const lengthResult = checkLengthWindow(bobbinRes.rows[0].fiber_length, bobbinRes.rows[0].optical_length);
+    if (lengthResult) return lengthResult;
 
 const fiberColor = (bobbinRes.rows[0].fiber_color || "").trim().toUpperCase();
 
@@ -268,10 +452,6 @@ else {
       ? qualifiesForSecondaryProduct(measurement)
       : false;
 
-    
-    const effectiveProductType = useDualProductTypeSpecs
-      ? SECONDARY_PRODUCT_TYPE_FOR_LOW_MAC
-      : product_type;
 
   
     // NOTE: mandatory parameters are now resolved PER TIER (per product_type + grade)
@@ -282,45 +462,9 @@ else {
     const fullCheckRes = await client.query(fullCheckQuery, [bobbinNo]);
     const fullCheck = fullCheckRes.rows.length > 0 ? fullCheckRes.rows[0].full_check === true : false
 
-    // --- NEW LOGIC: Look for missing top/bottom data and copy from whichever side is present ---
-    const synchronizedPairsToUpdate = []; // now stores { field, value } to write back to DB
-
-    const isEmpty = (v) => (v === null || v === undefined || v === '');
-
-    // Track which top/bottom pairs had BOTH sides actually measured (before any borrowing below).
-    // Used later so a failure on a pair where both sides were genuinely tested is flagged as
-    // "Retest" instead of the "Test from Bottom" advice used when only one side was tested.
-    const bothSidesPresentMap = {}; // paramName (top or bottom) -> true/false
-    for (const pair of topBottomPairs) {
-      const bothPresent = !isEmpty(measurement[pair.top]) && !isEmpty(measurement[pair.bottom]);
-      bothSidesPresentMap[pair.top] = bothPresent;
-      bothSidesPresentMap[pair.bottom] = bothPresent;
-    }
-
-    // Snapshot of raw measured values (before top/bottom copy). MECH grades are checked against this.
+    // Raw measured values. Top/bottom copy is now done PER GRADE (only for pairs where both
+    // sides are mandatory for that grade) - see buildTierSource() in the tier loop.
     const rawMeasurement = { ...measurement };
-
-    if (!fullCheck) {
-      for (const pair of topBottomPairs) {
-        const topVal = measurement[pair.top];
-        const bottomVal = measurement[pair.bottom];
-
-        // If bottom value is missing/null, but top value exists, borrow top value for testing
-        if (isEmpty(bottomVal) && !isEmpty(topVal)) {
-          measurement[pair.bottom] = topVal;
-          synchronizedPairsToUpdate.push({ field: pair.bottom, value: topVal });
-        }
-        // If top value is missing/null, but bottom value exists, borrow bottom value for testing
-        else if (isEmpty(topVal) && !isEmpty(bottomVal)) {
-          measurement[pair.top] = bottomVal;
-          synchronizedPairsToUpdate.push({ field: pair.top, value: bottomVal });
-        }
-      }
-    }
-
-    // Which fields ended up with a borrowed value (vs. genuinely tested) — used below
-    // to label top_value / bottom_value in the failure details as "(borrowed)" or "(tested)".
-    const borrowedFields = new Set(synchronizedPairsToUpdate.map(item => item.field));
 
     //For D to A1 Conversion
 
@@ -359,11 +503,6 @@ else {
     const specificationTiers = specsRes.rows;
 
     
-    // --- NEW LOGIC: Determine which parameters are still null/missing AFTER top-bottom sync.
-    // If ANY parameter is missing, we do NOT enter the grade-check loop at all for ANY tier -
-    // we just report back which parameters are missing so the operator knows what to test. ---
-    const missingParameters = [];
-
     // Load mandatory parameters for every (product_type, grade) used by the tiers.
     // Each grade has its own mandatory list, so each tier is checked with its own list.
     const mandatoryKey = (pt, grade) =>
@@ -386,24 +525,41 @@ else {
 
     let totalChecksPerformed = 0;
     let finalMatchedTier = null;
+    let finalBorrowed = new Map();
+    let firstMissingTier = null; // best grade skipped because a mandatory value is empty
     let validationFailureLog = null;
     const previousTierFailures = []; // failures of tiers checked before the matched tier (returned on PASSED only)
+
+    // Top/bottom gate (runs once, before the first MECH grade, if no normal grade passed).
+    // Reference = last (loosest) normal grade of the bobbin's own product_type that was checked.
+    let gateDone = false;
+    let gateRefTier = null;
+    let gateRefParams = null;
+    const runGateOnce = () => {
+      // No normal grade of the bobbin's own product_type checked yet (e.g. a G657A1250C MECH
+      // grade comes first in D->A1 mode): do NOT mark the gate done, so it still runs before
+      // the bobbin's own MECH grades.
+      if (!gateRefTier) return null;
+      gateDone = true;
+      return runTopBottomGate(rawMeasurement, gateRefTier, gateRefParams, previousTierFailures, totalChecksPerformed);
+    };
 
     // C. OUTER LOOP: Iterate over each Priority Tier (Grade A+, Grade A, etc.)
     for (const tier of specificationTiers) {
       let tierPassed = true;
 
-      // MECH grades must not use copied top/bottom values
       const isMechTier = isMechGrade(tier.grade);
-      const source = isMechTier ? rawMeasurement : measurement;
-      const tierBorrowed = isMechTier ? new Set() : borrowedFields;
 
-    
+      // Before the first MECH grade: stop for "test other side" / REW if needed
+      if (isMechTier && !gateDone && !finalMatchedTier) {
+        const gateResult = runGateOnce();
+        if (gateResult) return gateResult;
+      }
 
       // Mandatory parameters belong to THIS tier's grade (not any other grade)
       const parametersToCheck = mandatoryByTier.get(mandatoryKey(tier.product_type, tier.grade));
 
-      
+
       if (!parametersToCheck || parametersToCheck.length === 0) {
         return {
           status: 'ERROR',
@@ -411,19 +567,38 @@ else {
         };
       }
 
-      // If any mandatory parameter of this tier is still missing (after top-bottom sync),
-      // stop and tell the operator what to test.
+      // Copy top<->bottom only for pairs where BOTH sides are mandatory for this grade.
+      // MECH grades and full_check bobbins never use copied values.
+      const bothPairs = getBothMandatoryPairs(parametersToCheck);
+      const { source, borrowed: tierBorrowed } = buildTierSource(
+        rawMeasurement,
+        bothPairs,
+        !fullCheck && !isMechTier
+      );
+
+      // If any mandatory parameter of this tier is still missing (after top-bottom copy),
+      // skip THIS grade only and try the next one (a lower grade may not need that parameter).
+      // If no grade passes, MISSING_DATA is returned with the best skipped grade's missing list.
       const tierMissingParameters = parametersToCheck.filter(paramName => isEmpty(source[paramName]));
 
       if (tierMissingParameters.length > 0) {
-        return {
-          status: 'MISSING_DATA',
-          matched_grade: null,
-          matched_priority: null,
-          metrics: { total_checks_performed: totalChecksPerformed },
-          missing_parameters: tierMissingParameters, // params null/missing for this tier's grade after top-bottom sync
-          failure_details: null
-        };
+        if (!firstMissingTier) {
+          firstMissingTier = { grade: tier.grade, missing: tierMissingParameters };
+        }
+        previousTierFailures.push({
+          grade_checked: tier.grade,
+          priority: tier.priority,
+          product_type: tier.product_type,
+          failed_parameter: tierMissingParameters.join(', '),
+          recommendation: 'Missing data – grade skipped'
+        });
+        continue;
+      }
+
+      // Remember the last normal grade of the bobbin's own product_type for the gate
+      if (!isMechTier && tier.product_type === product_type) {
+        gateRefTier = tier;
+        gateRefParams = parametersToCheck;
       }
 
       // D. INNER LOOP: Check every single parameter against this tier's rules
@@ -441,9 +616,9 @@ else {
         if (!passesMin || !passesMax) {
           tierPassed = false;
 
-          const pairForParam = isTopBottomParameter(paramName)
-            ? topBottomPairs.find(p => p.top === paramName || p.bottom === paramName)
-            : null;
+          // Only BOTH-mandatory pairs get top/bottom handling; a single mandatory side
+          // is reported as a normal parameter.
+          const pairForParam = bothPairs.find(p => p.top === paramName || p.bottom === paramName) || null;
 
           // If one side of this pair was borrowed, the failure should be attributed to
           // the side that was ACTUALLY measured (the source of truth), not to whichever
@@ -463,7 +638,7 @@ else {
               effectiveFailedParameter = pairForParam.top; // top holds the real measurement
               notice = "Test from Bottom";
             } else {
-              // Both sides were genuinely measured (bothSidesPresentMap true) — no swap needed.
+              // Both sides were genuinely measured — no swap needed.
               notice = "Retest";
             }
           } else {
@@ -546,45 +721,45 @@ else {
 
         // Normal success
         finalMatchedTier = tier;
-        //console.log("FInalMAtchedTier:", finalMatchedTier)
+        finalBorrowed = tierBorrowed;
         validationFailureLog = null;
         break;
       }
 
     }
 
-    // E. Structure Final Result Payload & Save Updates
+    // No MECH grade was reached (none configured) and nothing passed: still run the gate
+    if (!finalMatchedTier && !gateDone) {
+      const gateResult = runGateOnce();
+      if (gateResult) return gateResult;
+    }
+
+    // Nothing passed but some grade was skipped for missing data: testing the missing
+    // parameters may let the bobbin pass that grade, so ask for them instead of FAILED.
+    if (!finalMatchedTier && firstMissingTier) {
+      return {
+        status: 'MISSING_DATA',
+        matched_grade: null,
+        matched_priority: null,
+        metrics: { total_checks_performed: totalChecksPerformed },
+        missing_parameters: firstMissingTier.missing, // missing for the best grade that was skipped
+        failure_details: null,
+        previous_failures: previousTierFailures
+      };
+    }
+
+    // E. Structure Final Result Payload
+    // Copied top/bottom values are NOT saved here: saving them into qc_entry_temp would make them
+    // look like real measurements on the next grading run. They are returned as borrowed_values.
     if (finalMatchedTier) {
-
-      // --- NEW LOGIC: If passing and values were borrowed, update the table ---
-      if (synchronizedPairsToUpdate.length > 0 && !isMechGrade(finalMatchedTier.grade)) {
-        let updateFields = [];
-        let queryParams = [bobbinNo];
-        let placeholderIndex = 2;
-
-        for (const item of synchronizedPairsToUpdate) {
-          updateFields.push(`${item.field} = $${placeholderIndex}`);
-          queryParams.push(item.value);
-          placeholderIndex++;
-        }
-
-        const updateQuery = `
-          UPDATE qc_entry 
-          SET ${updateFields.join(', ')} 
-          WHERE bobbin_no = $1;
-        `;
-
-        await client.query(updateQuery, queryParams);
-
-      }
-      // --------------------------------------------------------------------------
       return {
         status: 'PASSED',
         matched_grade: finalMatchedTier.grade,
         matched_priority: finalMatchedTier.priority,
         metrics: { total_checks_performed: totalChecksPerformed },
-        missing_parameters: missingParameters, // NEW: params null/missing after top-bottom sync, excluded from grade check
+        missing_parameters: [],
         failure_details: null,
+        borrowed_values: [...finalBorrowed].map(([field, value]) => ({ field, value })), // copied top/bottom values used for the matched grade
         previous_failures: previousTierFailures // failures of higher-priority tiers checked before the matched grade
       };
     } else {
@@ -593,7 +768,7 @@ else {
         matched_grade: null,
         matched_priority: null,
         metrics: { total_checks_performed: totalChecksPerformed },
-        missing_parameters: missingParameters, // NEW: params null/missing after top-bottom sync, excluded from grade check
+        missing_parameters: [],
         failure_details: validationFailureLog,
         previous_failures: previousTierFailures // all tiers that failed, in the order checked
       };
@@ -603,7 +778,7 @@ else {
     console.error('Validation Script Runtime Exception:', error);
     return { status: 'CRITICAL_ERROR', message: error.message };
   } finally {
-    await client.release();
+    client.release();
   }
 }
 
