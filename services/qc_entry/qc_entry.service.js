@@ -209,8 +209,9 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         console.error(`[fetchBobbinQcS] mbendCopyS error for ${bobbin_no}:`, mbendErr.message);
     }
 
+    let mfdResult = null;
     try {
-        await mfdCableCutoffCalcS(bobbin_no);
+        mfdResult = await mfdCableCutoffCalcS(bobbin_no);
     } catch (mfdErr) {
         console.error(`[fetchBobbinQcS] mfdCableCutoffCalcS error for ${bobbin_no}:`, mfdErr.message);
     }
@@ -228,6 +229,7 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         editable: true,
         data: { ...qcTempFinal.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
         data1,
+        cable_cutoff_mandatory_popup: mfdResult?.cable_cutoff_mandatory_popup ?? false,
         ...mbendPending
     };
 };
