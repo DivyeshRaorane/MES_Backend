@@ -7,8 +7,8 @@ import pool from "../../../db/postgres.js";
  */
 export const getPtSummaryS = async (date = null) => {
   const result = date
-    ? await pool.query(`SELECT * FROM public.fn_pt_dashboard($1::date)`, [date])
-    : await pool.query(`SELECT * FROM public.fn_pt_dashboard()`);
+    ? await pool.query(`SELECT * FROM public.fn_pt_dashboard_new($1::date)`, [date])
+    : await pool.query(`SELECT * FROM public.fn_pt_dashboard_new()`);
 
   return result.rows.map((r) => ({
     pt_machine:        r.pt_machine,
