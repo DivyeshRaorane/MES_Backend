@@ -10,6 +10,9 @@ import { requireRole } from '../../middleware/aut_middleware.js';
 const router = express.Router();
 
 // GET: any logged-in user. Writes: admin role (JWT is checked globally in app.js).
+// NOTE: granular draw.admin.* permissions are enforced on the FRONTEND only for
+// now (see draw_management_admin.jsx / sidebar). Per-route enforcement with
+// requirePermission('draw.admin.<card>') is a later phase.
 
 // Draw Users
 router.post('/admin/drawusers', requireRole("admin"), createDrawUserC);

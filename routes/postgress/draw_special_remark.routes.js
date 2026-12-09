@@ -10,6 +10,7 @@ import {
 const router = express.Router();
 
 // GET: any logged-in user. Create/update: admin role only.
+// NOTE: granular draw.admin.special_remark is frontend-only for now.
 router.get("/drawspecialremark", authMiddleware, getDrawSpecialRemarkC);
 router.post("/drawspecialremark", authMiddleware, requireRole("admin"), insertDrawSpecialRemarkC);
 router.put("/drawspecialremark/:id", authMiddleware, requireRole("admin"), updateDrawSpecialRemarkDisableC);
