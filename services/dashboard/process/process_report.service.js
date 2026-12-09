@@ -24,7 +24,7 @@ export const parseRange = (q) => {
 };
 
 /** QC parameter columns of qc_entry (numeric ones, in table order) — used for column order in UI / Excel. */
-const getQcColumns = async () => {
+export const getQcColumns = async () => {
   const r = await pool.query(
     `SELECT column_name FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'qc_entry'
@@ -35,16 +35,44 @@ const getQcColumns = async () => {
 };
 
 /**
+ * Active colouring thresholds, as a map { column_name: { min_1, min_2, max_1, max_2 } }.
+ * Only active rows that have at least one threshold are returned, so the report
+ * payload carries nothing for parameters that are not being coloured.
+ * Missing table (not migrated yet) is treated as "no specs" so the report still loads.
+ */
+const getActiveSpecMap = async () => {
+  try {
+    const r = await pool.query(
+      `SELECT column_name, min_1, min_2, max_1, max_2
+         FROM public.process_report_spec
+        WHERE is_active = true
+          AND (min_1 IS NOT NULL OR min_2 IS NOT NULL OR max_1 IS NOT NULL OR max_2 IS NOT NULL)`
+    );
+    const map = {};
+    for (const row of r.rows) {
+      map[row.column_name] = {
+        min_1: num(row.min_1), min_2: num(row.min_2), max_1: num(row.max_1), max_2: num(row.max_2),
+      };
+    }
+    return map;
+  } catch (e) {
+    if (e?.code === "42P01") return {}; // relation does not exist yet
+    throw e;
+  }
+};
+
+/**
  * Everything the Process Report screen needs in ONE call.
  * The three store functions are selected by draw date; the UI groups the rows
  * (date / preform / spool / tower / length) without calling the server again.
  */
 export const getProcessReportS = async ({ from, to }) => {
-  const [sp, bb, sg, qcColumns] = await Promise.all([
+  const [sp, bb, sg, qcColumns, specs] = await Promise.all([
     pool.query(`SELECT * FROM public.fn_processspool_process($1::date, $2::date)`, [from, to]),
     pool.query(`SELECT * FROM public.fn_processbobbin_process($1::date, $2::date)`, [from, to]),
     pool.query(`SELECT * FROM public.fn_processsegment_process($1::date, $2::date)`, [from, to]),
     getQcColumns(),
+    getActiveSpecMap(),
   ]);
 
   const NUM_SPOOL = ["drawn_length", "start_len", "end_len", "preform_weight", "preform_km", "draw_flaw_len",
@@ -67,5 +95,5 @@ export const getProcessReportS = async ({ from, to }) => {
     ...r, start_pos: num(r.start_pos), end_pos: num(r.end_pos), seg_len: num(r.seg_len),
   }));
 
-  return { from, to, qc_columns: qcColumns, spools, bobbins, segments };
+  return { from, to, qc_columns: qcColumns, specs, spools, bobbins, segments };
 };
