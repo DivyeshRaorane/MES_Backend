@@ -5,9 +5,13 @@
    in [p_from, p_to] is in the report, and everything else follows from those spools
    no matter on which date its PT / QC was done.
 
-     fn_processspool_process(from, to)    one row per spool  (draw / PT / QC amounts + yields)
-     fn_processbobbin_process(from, to)   one row per bobbin (grade, positions, all qc_entry parameters)
-     fn_processsegment_process(from, to)  draw flaws and PT scrap with positions (for the Length view)
+     fn_processspool_process(from, to [, full_preform])    one row per spool  (draw / PT / QC amounts + yields)
+     fn_processbobbin_process(from, to [, full_preform])   one row per bobbin (grade, positions, all qc_entry parameters)
+     fn_processsegment_process(from, to [, full_preform])  draw flaws and PT scrap with positions (for the Length view)
+
+   full_preform (default false): when true the report is still SELECTED by draw date, but every spool of
+     each preform that had any draw in the range is returned in full, regardless of each spool's own draw
+     date. Used by the Preform-wise view so a preform drawn across several days is shown whole.
 
    Rules
      * Bobbins created by rewinding (rewinding_entry child, not scrap) are NOT counted.
@@ -23,10 +27,12 @@
    1. fn_processspool_process
    --------------------------------------------------------------------- */
 DROP FUNCTION IF EXISTS public.fn_processspool_process(date, date);
+DROP FUNCTION IF EXISTS public.fn_processspool_process(date, date, boolean);
 
 CREATE FUNCTION public.fn_processspool_process(
-    p_from date DEFAULT NULL,
-    p_to   date DEFAULT NULL
+    p_from         date DEFAULT NULL,
+    p_to           date DEFAULT NULL,
+    p_full_preform boolean DEFAULT false   -- true: whole preform (every spool of any preform drawn in the range), regardless of each spool's draw date
 )
 RETURNS TABLE (
     spool_id       varchar,
@@ -53,12 +59,22 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 AS $$
-    WITH d AS (
-        SELECT de.spool_id, de.spool_fid, de.preform_id, de.tower_no, de.entry_date,
-               de.drawn_length, de.start_length, de.end_length
+    WITH pf AS (   -- preforms that had any draw in the range (only used when p_full_preform)
+        SELECT DISTINCT de.preform_id
         FROM public.draw_entry de
         WHERE (p_from IS NULL OR de.entry_date >= p_from)
           AND (p_to   IS NULL OR de.entry_date <= p_to)
+    ),
+    d AS (
+        SELECT de.spool_id, de.spool_fid, de.preform_id, de.tower_no, de.entry_date,
+               de.drawn_length, de.start_length, de.end_length
+        FROM public.draw_entry de
+        WHERE CASE
+                WHEN p_full_preform
+                    THEN de.preform_id IN (SELECT preform_id FROM pf)
+                ELSE (p_from IS NULL OR de.entry_date >= p_from)
+                 AND (p_to   IS NULL OR de.entry_date <= p_to)
+              END
     ),
     fl AS (
         SELECT f.spool_id, SUM(COALESCE(f.defect_length, 0)) AS len
@@ -128,10 +144,12 @@ $$;
            so a new QC parameter appears without changing this function.
    --------------------------------------------------------------------- */
 DROP FUNCTION IF EXISTS public.fn_processbobbin_process(date, date);
+DROP FUNCTION IF EXISTS public.fn_processbobbin_process(date, date, boolean);
 
 CREATE FUNCTION public.fn_processbobbin_process(
-    p_from date DEFAULT NULL,
-    p_to   date DEFAULT NULL
+    p_from         date DEFAULT NULL,
+    p_to           date DEFAULT NULL,
+    p_full_preform boolean DEFAULT false   -- true: whole preform (every spool of any preform drawn in the range), regardless of each spool's draw date
 )
 RETURNS TABLE (
     bobbin_no    varchar,
@@ -155,11 +173,21 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 AS $$
-    WITH d AS (
-        SELECT de.spool_id, de.preform_id, de.tower_no, de.entry_date, de.start_length
+    WITH pf AS (   -- preforms that had any draw in the range (only used when p_full_preform)
+        SELECT DISTINCT de.preform_id
         FROM public.draw_entry de
         WHERE (p_from IS NULL OR de.entry_date >= p_from)
           AND (p_to   IS NULL OR de.entry_date <= p_to)
+    ),
+    d AS (
+        SELECT de.spool_id, de.preform_id, de.tower_no, de.entry_date, de.start_length
+        FROM public.draw_entry de
+        WHERE CASE
+                WHEN p_full_preform
+                    THEN de.preform_id IN (SELECT preform_id FROM pf)
+                ELSE (p_from IS NULL OR de.entry_date >= p_from)
+                 AND (p_to   IS NULL OR de.entry_date <= p_to)
+              END
     ),
     kids AS (
         SELECT DISTINCT r.bobbin_no
@@ -206,10 +234,12 @@ $$;
       start_pos/end_pos are km along the PREFORM (spool start + position in the spool)
    --------------------------------------------------------------------- */
 DROP FUNCTION IF EXISTS public.fn_processsegment_process(date, date);
+DROP FUNCTION IF EXISTS public.fn_processsegment_process(date, date, boolean);
 
 CREATE FUNCTION public.fn_processsegment_process(
-    p_from date DEFAULT NULL,
-    p_to   date DEFAULT NULL
+    p_from         date DEFAULT NULL,
+    p_to           date DEFAULT NULL,
+    p_full_preform boolean DEFAULT false   -- true: whole preform (every spool of any preform drawn in the range), regardless of each spool's draw date
 )
 RETURNS TABLE (
     seg_type   varchar,
@@ -223,11 +253,21 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 AS $$
-    WITH d AS (
-        SELECT de.spool_id, de.preform_id, de.start_length
+    WITH pf AS (   -- preforms that had any draw in the range (only used when p_full_preform)
+        SELECT DISTINCT de.preform_id
         FROM public.draw_entry de
         WHERE (p_from IS NULL OR de.entry_date >= p_from)
           AND (p_to   IS NULL OR de.entry_date <= p_to)
+    ),
+    d AS (
+        SELECT de.spool_id, de.preform_id, de.start_length
+        FROM public.draw_entry de
+        WHERE CASE
+                WHEN p_full_preform
+                    THEN de.preform_id IN (SELECT preform_id FROM pf)
+                ELSE (p_from IS NULL OR de.entry_date >= p_from)
+                 AND (p_to   IS NULL OR de.entry_date <= p_to)
+              END
     )
     SELECT 'DRAW_FLAW'::varchar, f.spool_id::varchar, d.preform_id::varchar,
            CASE WHEN d.start_length IS NOT NULL AND f.pos1 IS NOT NULL THEN d.start_length + f.pos1 END,

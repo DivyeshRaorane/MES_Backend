@@ -21,10 +21,11 @@ export const createTowerC = async(req,res)=>{
 
 export const getTowerC = async(req,res)=>{
     try{
-         const { active } = req.query;
+         const { active, disable } = req.query;
 
         const towers = await getTowerS(
-            active !== undefined ? active === "true" : null
+            active !== undefined ? active === "true" : null,
+            disable !== undefined ? disable === "true" : null
         );
 
         res.status(200).json({

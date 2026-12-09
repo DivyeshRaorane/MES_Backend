@@ -65,12 +65,18 @@ const getActiveSpecMap = async () => {
  * Everything the Process Report screen needs in ONE call.
  * The three store functions are selected by draw date; the UI groups the rows
  * (date / preform / spool / tower / length) without calling the server again.
+ *
+ * scope:
+ *   'range'   (default) — only the spools drawn in [from, to] (date / spool / tower / length views).
+ *   'preform'           — full preforms: every spool of any preform drawn in the range, whatever its
+ *                         own draw date (Preform-wise view). Requested separately by the UI.
  */
-export const getProcessReportS = async ({ from, to }) => {
+export const getProcessReportS = async ({ from, to, scope = "range" }) => {
+  const fullPreform = scope === "preform";
   const [sp, bb, sg, qcColumns, specs] = await Promise.all([
-    pool.query(`SELECT * FROM public.fn_processspool_process($1::date, $2::date)`, [from, to]),
-    pool.query(`SELECT * FROM public.fn_processbobbin_process($1::date, $2::date)`, [from, to]),
-    pool.query(`SELECT * FROM public.fn_processsegment_process($1::date, $2::date)`, [from, to]),
+    pool.query(`SELECT * FROM public.fn_processspool_process($1::date, $2::date, $3::boolean)`, [from, to, fullPreform]),
+    pool.query(`SELECT * FROM public.fn_processbobbin_process($1::date, $2::date, $3::boolean)`, [from, to, fullPreform]),
+    pool.query(`SELECT * FROM public.fn_processsegment_process($1::date, $2::date, $3::boolean)`, [from, to, fullPreform]),
     getQcColumns(),
     getActiveSpecMap(),
   ]);
