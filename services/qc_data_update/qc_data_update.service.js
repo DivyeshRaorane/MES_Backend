@@ -11,6 +11,10 @@ import { QC_UPDATABLE_PARAMS, QC_CONFIG_TABLE } from "./qc_data_update.params.js
 //  - qc_data_update_config  : single row (id = 1), one boolean column per parameter.
 //  - Only parameters whose flag is TRUE can be updated.
 //  - A value is written to qc_entry_temp ONLY where the current value IS NULL.
+//  - The same value is also written to qc_entry (the finalized table) for any
+//    bobbin that ALREADY has a row there, again ONLY where the value IS NULL.
+//    No row is created in qc_entry; existing values are never overwritten.
+//    Both tables are updated in one transaction (all-or-nothing).
 //  - Blank values are skipped.
 //
 // Column names are never taken from the request: they are always picked from
@@ -60,12 +64,13 @@ const ensureConfigTable = () => {
   return ensurePromise;
 };
 
-// column_name -> data_type for qc_entry_temp
-const getColumnTypes = async (client = pool) => {
+// column_name -> data_type for the given table (table name is a code constant, never from the request)
+const getColumnTypes = async (client = pool, table = "qc_entry_temp") => {
   const r = await client.query(
     `SELECT column_name, data_type
        FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = 'qc_entry_temp'`
+      WHERE table_schema = current_schema() AND table_name = $1`,
+    [table]
   );
   return new Map(r.rows.map((row) => [row.column_name, row.data_type]));
 };
@@ -188,9 +193,10 @@ export const updateQcValuesS = async ({ bobbin_nos, values }) => {
   if (provided.length === 0) return fail(400, "Enter at least one value to update");
 
   await ensureConfigTable();
-  const [cfg, types] = await Promise.all([
+  const [cfg, types, finalTypes] = await Promise.all([
     pool.query(`SELECT * FROM ${QC_CONFIG_TABLE} WHERE id = 1`),
-    getColumnTypes(),
+    getColumnTypes(pool, "qc_entry_temp"),
+    getColumnTypes(pool, "qc_entry"),
   ]);
   const allowedRow = cfg.rows[0] || {};
 
@@ -220,6 +226,15 @@ export const updateQcValuesS = async ({ bobbin_nos, values }) => {
     const notFound = bobbins.filter((b) => !foundSet.has(b));
     const eligible = [...foundSet];
 
+    // Bobbins (of the selection) that already have a row in the finalized qc_entry table.
+    // Only these are touched there; no row is ever created in qc_entry.
+    const foundFinal = await client.query(
+      `SELECT bobbin_no FROM qc_entry WHERE bobbin_no = ANY($1::text[])`,
+      [bobbins]
+    );
+    const finalSet = new Set(foundFinal.rows.map((r) => r.bobbin_no));
+    const eligibleFinal = [...finalSet];
+
     const results = [];
     for (const { name, value } of toApply) {
       const r = await client.query(
@@ -228,19 +243,45 @@ export const updateQcValuesS = async ({ bobbin_nos, values }) => {
           RETURNING bobbin_no`,
         [value, eligible]
       );
+
+      // Mirror into qc_entry only for params that exist there and only for bobbins
+      // that already have a row, filling NULLs only (never overwriting finalized data).
+      let finalUpdated = 0;
+      if (finalTypes.has(name) && eligibleFinal.length > 0) {
+        const rf = await client.query(
+          `UPDATE qc_entry SET ${q(name)} = $1
+            WHERE bobbin_no = ANY($2::text[]) AND ${q(name)} IS NULL
+            RETURNING bobbin_no`,
+          [value, eligibleFinal]
+        );
+        finalUpdated = rf.rows.length;
+      }
+
       results.push({
         param: name,
         value,
         updated: r.rows.length,
-        skipped: foundSet.size - r.rows.length, // already had a value
+        skipped: foundSet.size - r.rows.length, // already had a value in qc_entry_temp
+        qc_entry_updated: finalUpdated,
+        qc_entry_skipped: finalSet.size - finalUpdated, // already had a value in qc_entry
       });
     }
 
     await client.query("COMMIT");
     const totalUpdated = results.reduce((s, r) => s + r.updated, 0);
+    const totalUpdatedFinal = results.reduce((s, r) => s + r.qc_entry_updated, 0);
     return ok(
-      totalUpdated > 0 ? "QC data updated" : "Nothing updated: all selected values already exist",
-      { total_updated: totalUpdated, bobbins_selected: bobbins.length, bobbins_not_in_qc: notFound, results }
+      totalUpdated > 0 || totalUpdatedFinal > 0
+        ? "QC data updated"
+        : "Nothing updated: all selected values already exist",
+      {
+        total_updated: totalUpdated,
+        total_updated_qc_entry: totalUpdatedFinal,
+        bobbins_selected: bobbins.length,
+        bobbins_not_in_qc: notFound,
+        bobbins_in_qc_entry: eligibleFinal.length,
+        results,
+      }
     );
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
