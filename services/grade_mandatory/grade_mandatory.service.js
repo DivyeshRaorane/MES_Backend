@@ -1,4 +1,5 @@
 import pool from "../../db/postgres.js";
+import { validateMandatoryParams } from "../../utils/mandatoryParams.js";
 
 export const getGradeMandatoryS = async (grade, product_type) => {
     const query = `
@@ -12,6 +13,16 @@ export const getGradeMandatoryS = async (grade, product_type) => {
 
 export const upsertGradeMandatoryS = async (payload) => {
     const { grade, product_type, mandatory_params } = payload;
+
+    // Validate the priority format before saving. Rejects malformed priorities,
+    // duplicate parameter names, and — the main rule — any priority number shared
+    // by two parameters. Empty and legacy (no-priority) lists are allowed.
+    const validation = validateMandatoryParams(mandatory_params);
+    if (!validation.valid) {
+        const err = new Error(validation.error);
+        err.statusCode = 400;
+        throw err;
+    }
 
     // Check if row exists
     const existing = await pool.query(

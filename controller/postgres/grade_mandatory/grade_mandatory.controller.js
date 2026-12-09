@@ -26,6 +26,7 @@ export const upsertGradeMandatoryC = async (req, res) => {
         await upsertGradeMandatoryS({ grade, product_type, mandatory_params });
         res.status(200).json({ success: true, message: "Mandatory params saved" });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        const status = error.statusCode || 500;
+        res.status(status).json({ success: false, message: error.message });
     }
 };

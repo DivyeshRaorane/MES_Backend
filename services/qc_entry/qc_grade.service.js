@@ -1,4 +1,5 @@
 import pool from "../../db/postgres.js";
+import { getOrderedMandatoryParams } from "../../utils/mandatoryParams.js";
 
 
 
@@ -517,9 +518,12 @@ else {
 
     const mandatoryByTier = new Map();
     for (const row of mandatoryRes.rows) {
+      // mandatory_params may be "param:priority" (checked in priority order) or the
+      // legacy plain "param" list (checked in stored order). getOrderedMandatoryParams
+      // returns the parameter names already sorted into the order they must be checked.
       mandatoryByTier.set(
         mandatoryKey(row.product_type, row.grade),
-        (row.mandatory_params || '').split(',').map(param => param.trim()).filter(Boolean)
+        getOrderedMandatoryParams(row.mandatory_params)
       );
     }
 
