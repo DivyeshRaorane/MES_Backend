@@ -1,4 +1,4 @@
-import { createDrawTimelossEntryS } from "../../../services/draw_timeloss_entry/draw_timeloss_entry.service.js";
+import { createDrawTimelossEntryS, getDrawTimelossByKeyS } from "../../../services/draw_timeloss_entry/draw_timeloss_entry.service.js";
 
 const VALID_FLOOR_TYPES = ["furnace", "ground"];
 
@@ -63,6 +63,28 @@ export const createDrawTimelossEntryC = async (req, res) => {
         return res.status(201).json(result);
     } catch (error) {
         console.error("Draw Timeloss Entry Error:", error.message);
+        return res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+export const getDrawTimelossC = async (req, res) => {
+    try {
+        const { floor_type, date, shift } = req.query;
+
+        if (!VALID_FLOOR_TYPES.includes(floor_type)) {
+            return res.status(400).json({ success: false, message: "floor_type must be one of: furnace, ground." });
+        }
+        if (!isValidDate(date)) {
+            return res.status(400).json({ success: false, message: "date must be a valid date in YYYY-MM-DD format." });
+        }
+        if (typeof shift !== "string" || shift.trim() === "") {
+            return res.status(400).json({ success: false, message: "shift is required and must be non-empty." });
+        }
+
+        const result = await getDrawTimelossByKeyS({ floor_type, date, shift: shift.trim() });
+        return res.status(200).json(result);
+    } catch (error) {
+        console.error("Get Draw Timeloss Entry Error:", error.message);
         return res.status(500).json({ success: false, message: error.message });
     }
 };

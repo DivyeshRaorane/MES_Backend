@@ -34,3 +34,47 @@ export const createDrawShiftPlanS = async (payload) => {
         client.release();
     }
 };
+
+/* ── Fetch an existing shift plan by date + shift (header + all towers) ── */
+export const getDrawShiftPlanByDateShiftS = async ({ plan_date, shift }) => {
+    const { rows } = await pool.query(
+        `SELECT dsp_id, plan_date, shift, die_operator, ground_operator, furnace_operator, shift_incharge,
+                tower_no, line_speed, total_time, pm_tl, fur_cl_time, ch_ov_tl,
+                s_up, r_up, downtime, plan_time, plan
+         FROM draw_shift_plan
+         WHERE plan_date = $1 AND shift = $2
+         ORDER BY tower_no`,
+        [plan_date, shift]
+    );
+
+    if (!rows.length) {
+        return { success: true, found: false, data: null };
+    }
+
+    const h = rows[0];
+    return {
+        success: true,
+        found: true,
+        data: {
+            plan_date: h.plan_date,
+            shift: h.shift,
+            die_operator: h.die_operator,
+            ground_operator: h.ground_operator,
+            furnace_operator: h.furnace_operator,
+            shift_incharge: h.shift_incharge,
+            towers: rows.map((r) => ({
+                tower_no: r.tower_no,
+                line_speed: r.line_speed,
+                total_time: r.total_time,
+                pm_tl: r.pm_tl,
+                fur_cl_time: r.fur_cl_time,
+                ch_ov_tl: r.ch_ov_tl,
+                s_up: r.s_up,
+                r_up: r.r_up,
+                downtime: r.downtime,
+                plan_time: r.plan_time,
+                plan: r.plan,
+            })),
+        },
+    };
+};

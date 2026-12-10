@@ -65,3 +65,60 @@ export const createDrawTimelossEntryS = async (payload) => {
         client.release();
     }
 };
+
+/* ── Fetch an existing timeloss entry by floor + date + shift (header + all towers) ── */
+export const getDrawTimelossByKeyS = async ({ floor_type, date, shift }) => {
+    const { rows } = await pool.query(
+        `SELECT floor_type, entry_date, shift, operator, shift_incharge,
+                dt_no, speed, plan, total_time, draw_length, gap,
+                pm, f_c, c_o, s_up, r_up,
+                bad, bbd, bac, process, maint,
+                utility, eot, mna, speed_loss, trail, no_plan,
+                time_loss, diff
+         FROM draw_timeloss_entry
+         WHERE entry_date = $1 AND shift = $2 AND floor_type = $3
+         ORDER BY dt_no`,
+        [date, shift, floor_type]
+    );
+
+    if (!rows.length) {
+        return { success: true, found: false, data: null };
+    }
+
+    const h = rows[0];
+    return {
+        success: true,
+        found: true,
+        data: {
+            floor_type: h.floor_type,
+            operator: h.operator,
+            shift_incharge: h.shift_incharge,
+            rows: rows.map((r) => ({
+                dt_no: r.dt_no,
+                speed: r.speed,
+                plan: r.plan,
+                total_time: r.total_time,
+                draw_length: r.draw_length,
+                gap: r.gap,
+                pm: r.pm,
+                f_c: r.f_c,
+                c_o: r.c_o,
+                s_up: r.s_up,
+                r_up: r.r_up,
+                bad: r.bad,
+                bbd: r.bbd,
+                bac: r.bac,
+                process: r.process,
+                maint: r.maint,
+                utility: r.utility,
+                eot: r.eot,
+                mna: r.mna,
+                speed_loss: r.speed_loss,
+                trail: r.trail,
+                no_plan: r.no_plan,
+                time_loss: r.time_loss,
+                diff: r.diff,
+            })),
+        },
+    };
+};
