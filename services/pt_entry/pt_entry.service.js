@@ -563,7 +563,7 @@ export const ptEntryS = async (payload) => {
                         $11, $12, $13, $14,
                         TRUE, NULL, FALSE, NULL,
                         FALSE, FALSE, TRUE, 'BREAK', FALSE, NULL, FALSE, NULL,
-                        TRUE, $15, NULL, NULL,
+                        FALSE, $15, NULL, NULL,
                         $16, FALSE, FALSE, FALSE
                     )
                 `, [

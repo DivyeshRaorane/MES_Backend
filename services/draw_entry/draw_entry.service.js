@@ -271,7 +271,8 @@ export const drawEntryS = async(payload)=>{
                 ground_operator,
                 spool_no,
                 is_first,
-                s_d_remark
+                s_d_remark,
+                break_instruction
             )
                 VALUES
             (
@@ -289,7 +290,7 @@ export const drawEntryS = async(payload)=>{
                 $36,$37,
                 $38,$39,
                 $40,$41,$42,
-                $43,$44,$45,$46,$47,$48,$49,$50
+                $43,$44,$45,$46,$47,$48,$49,$50,$51
             )
                 RETURNING spool_id
                 `,
@@ -358,7 +359,8 @@ export const drawEntryS = async(payload)=>{
                 payload.ground_operator,
                 spoolNo,
                 isFirst,
-                sDRemark
+                sDRemark,
+                (typeof payload.break_instruction === "string" && payload.break_instruction.trim() !== "") ? payload.break_instruction.trim() : null
                 ]
         );
 

@@ -89,6 +89,7 @@ import processOrderRoutes from "./routes/postgress/process_order.routes.js"
 import tcGenerationRoutes from "./routes/postgress/tc_generation.routes.js"
 import fiberCutIndicationRoutes from "./routes/postgress/fiber_cut_indication.routes.js"
 import fiberCutReasonsRoutes from "./routes/postgress/fiber_cut_reasons.routes.js"
+import breakInstructionRoutes from "./routes/postgress/break_instruction.routes.js"
 import preformVendorRoutes from "./routes/postgress/preform_vendor.routes.js"
 import functionReportsRoutes from "./routes/postgress/function_reports.routes.js"
 import mesConfigRoutes from "./routes/postgress/mes_config.routes.js"
@@ -248,6 +249,7 @@ app.use("/api/admin/process-orders", processOrderRoutes)
 app.use("/api/tc", tcGenerationRoutes)
 app.use("/api", fiberCutIndicationRoutes)
 app.use("/api", fiberCutReasonsRoutes)
+app.use("/api", breakInstructionRoutes)
 app.use("/api", preformVendorRoutes)
 app.use("/api/function-reports", functionReportsRoutes)
 app.use("/api", mesConfigRoutes)

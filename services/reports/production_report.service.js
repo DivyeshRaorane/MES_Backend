@@ -48,7 +48,8 @@ export const generateProductionReportS = async (reportDate) => {
     // pool.query(`SELECT * FROM public.fn_draw_tower_oee_report($1, $2)`, [getFirstDayOfMonth(date), date]),
     // Day-wise draw dashboard: 1st of the month up to the report date
     pool.query(
-      `SELECT "day", month_plan, dt_prod, diff, dt_yield, dt_scrap, dt_brk_10k, bfd, lumps, airline, cd2
+      `SELECT "day", month_plan, dt_prod, diff, dt_yield, dt_scrap, dt_brk_10k, bfd, lumps, airline, cd2,
+              top_end_scrap, bottom_end_scrap, other, pt_break
          FROM public.draw_summary_report
         WHERE "day" BETWEEN $1 AND $2
         ORDER BY "day"`,
@@ -57,7 +58,8 @@ export const generateProductionReportS = async (reportDate) => {
     pool.query(`SELECT * FROM public.fn_tower_draw_summary($1)`, [date]),
     // Day-wise PT dashboard: 1st of the month up to the report date
     pool.query(
-      `SELECT "day", plan, pt_prod, diff, pt_yield, pt_scrap, pt_brk_1k, ftr, pt_full_length
+      `SELECT "day", plan, pt_prod, diff, pt_yield, pt_scrap, pt_brk_1k, ftr,
+              pt_full_length_50_4, pt_full_length_25_2
          FROM public.pt_summary_report
         WHERE "day" BETWEEN $1 AND $2
         ORDER BY "day"`,
@@ -531,6 +533,7 @@ function buildDrawProdSheet(workbook, formattedDate, date, drawSummaryData, towe
   ws.columns = [
     { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 12 },
     { width: 12 }, { width: 14 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 },
+    { width: 14 }, { width: 16 }, { width: 10 }, { width: 12 },
   ];
 
   const firstDay = getFirstDayOfMonth(date);
@@ -539,12 +542,13 @@ function buildDrawProdSheet(workbook, formattedDate, date, drawSummaryData, towe
     1,
     "DRAW DASHBOARD",
     `Day wise: ${formatDateDDMMYYYY(firstDay)} to ${formattedDate}`,
-    11
+    15
   );
 
   const drawHeaders = [
     "Date", "Month Plan", "DT Prod", "Diff", "DT Yield",
     "DT Scrap", "DT Brk/10K", "BFD", "Lumps", "Airline", "CD2",
+    "Top End Scrap", "Bottom End Scrap", "Other", "PT Break",
   ];
   currentRow = addTableHeaders(ws, currentRow, drawHeaders);
 
@@ -553,9 +557,36 @@ function buildDrawProdSheet(workbook, formattedDate, date, drawSummaryData, towe
       row.day ? formatDateDDMMYYYY(row.day) : "-",
       row.month_plan, row.dt_prod, row.diff, row.dt_yield,
       row.dt_scrap, row.dt_brk_10k, row.bfd, row.lumps, row.airline, row.cd2,
+      row.top_end_scrap, row.bottom_end_scrap, row.other, row.pt_break,
     ]);
     currentRow++;
   });
+
+  if (drawSummaryData.length > 0) {
+    const total = (key) => roundTo3(sumColumn(drawSummaryData, key));
+    const totalProd = sumColumn(drawSummaryData, "dt_prod");
+    const totalScrap = sumColumn(drawSummaryData, "dt_scrap");
+
+    // dt_yield is a percentage, so it is recomputed from the totals the same way
+    // fn_insert_draw_summary_report derives it per day. Adding or averaging the
+    // daily percentages would give the wrong answer whenever daily volumes differ.
+    const yieldPct = totalProd > 0 ? roundTo3(((totalProd - totalScrap) / totalProd) * 100) : null;
+
+    // dt_brk_10k is a ratio over the day's break count, and the break count is
+    // not stored in draw_summary_report, so no correct total can be derived here.
+    writeNumericRow(
+      ws,
+      currentRow,
+      [
+        "Total",
+        total("month_plan"), roundTo3(totalProd), total("diff"), yieldPct,
+        roundTo3(totalScrap), null, total("bfd"), total("lumps"), total("airline"), total("cd2"),
+        total("top_end_scrap"), total("bottom_end_scrap"), total("other"), total("pt_break"),
+      ],
+      { isTotal: true }
+    );
+    currentRow++;
+  }
 
   currentRow += 2;
 
@@ -565,17 +596,17 @@ function buildDrawProdSheet(workbook, formattedDate, date, drawSummaryData, towe
     currentRow,
     "TOWER WISE DRAW SUMMARY",
     `Date: ${formattedDate}`,
-    5
+    6
   );
 
-  const towerHeaders = ["DT Machine", "Total DT", "DT OK", "DT Break", "Draw Scrap"];
+  const towerHeaders = ["DT Machine", "Total DT", "DT OK", "DT Break", "Draw Scrap", "PT Break"];
   currentRow = addTableHeaders(ws, currentRow, towerHeaders);
 
   towerDrawSummaryData.forEach((row) => {
     writeNumericRow(
       ws,
       currentRow,
-      [row.dt_machine, row.total_dt, row.dt_ok, row.dt_break, row.draw_scrap],
+      [row.dt_machine, row.total_dt, row.dt_ok, row.dt_break, row.draw_scrap, row.pt_break],
       { isTotal: /^\s*total/i.test(String(row.dt_machine ?? "")) }
     );
     currentRow++;
@@ -590,7 +621,7 @@ function buildPtProdSheet(workbook, formattedDate, date, ptSummaryData, machineP
 
   ws.columns = [
     { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 12 },
-    { width: 12 }, { width: 14 }, { width: 10 }, { width: 16 },
+    { width: 12 }, { width: 14 }, { width: 10 }, { width: 16 }, { width: 16 },
   ];
 
   const firstDay = getFirstDayOfMonth(date);
@@ -599,12 +630,12 @@ function buildPtProdSheet(workbook, formattedDate, date, ptSummaryData, machineP
     1,
     "PT DASHBOARD",
     `Day wise: ${formatDateDDMMYYYY(firstDay)} to ${formattedDate}`,
-    9
+    10
   );
 
   const ptHeaders = [
     "Date", "Plan", "PT Prod", "Diff", "PT Yield",
-    "PT Scrap", "PT Brk/1K", "FTR", "PT Full Length",
+    "PT Scrap", "PT Brk/1K", "FTR", "PT Full Length 50.4", "PT Full Length 25.2",
   ];
   currentRow = addTableHeaders(ws, currentRow, ptHeaders);
 
@@ -612,7 +643,7 @@ function buildPtProdSheet(workbook, formattedDate, date, ptSummaryData, machineP
     writeNumericRow(ws, currentRow, [
       row.day ? formatDateDDMMYYYY(row.day) : "-",
       row.plan, row.pt_prod, row.diff, row.pt_yield,
-      row.pt_scrap, row.pt_brk_1k, row.ftr, row.pt_full_length,
+      row.pt_scrap, row.pt_brk_1k, row.ftr, row.pt_full_length_50_4, row.pt_full_length_25_2,
     ]);
     currentRow++;
   });
@@ -636,7 +667,7 @@ function buildPtProdSheet(workbook, formattedDate, date, ptSummaryData, machineP
       [
         "Total",
         total("plan"), roundTo3(totalProd), total("diff"), yieldPct,
-        roundTo3(totalScrap), null, yieldPct, total("pt_full_length"),
+        roundTo3(totalScrap), null, yieldPct, total("pt_full_length_50_4"), total("pt_full_length_25_2"),
       ],
       { isTotal: true }
     );
