@@ -99,6 +99,7 @@ import adminColorMachineRoutes from "./routes/postgress/admin_color_machine.rout
 import adminPtUserRoutes from "./routes/postgress/admin_pt_user.routes.js"
 import adminQcUserRoutes from "./routes/postgress/admin_qc_user.routes.js"
 import adminRewReasonRoutes from "./routes/postgress/admin_rew_reason.routes.js"
+import adminRewMainReasonRoutes from "./routes/postgress/admin_rew_main_reason.routes.js"
 import fgUserRoutes from "./routes/postgress/fg_user.routes.js"
 import adminFgUserRoutes from "./routes/postgress/admin_fg_user.routes.js"
 import qaUserRoutes from "./routes/postgress/qa_user.routes.js"
@@ -259,6 +260,7 @@ app.use("/api", adminColorMachineRoutes)
 app.use("/api", adminPtUserRoutes)
 app.use("/api", adminQcUserRoutes)
 app.use("/api", adminRewReasonRoutes)
+app.use("/api", adminRewMainReasonRoutes)
 app.use("/api", fgUserRoutes)
 app.use("/api", adminFgUserRoutes)
 app.use("/api", qaUserRoutes)
