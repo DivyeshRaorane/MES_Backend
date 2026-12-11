@@ -40,7 +40,7 @@ export const requireRole = (...allowedRoles) => {
     }
 
     if (!allowed.includes(String(role).toLowerCase())) {
-      return res.status(403).json({ message: "Forbidden: insufficient role" });
+      return res.status(403).json({ message: "Your Are Not Authorized For That" });
     }
 
     next();

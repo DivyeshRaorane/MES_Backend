@@ -200,6 +200,7 @@ INSERT INTO permissions (code, description, module, sort_order) VALUES
   ('order.manage',  'Order create / update',     'order', 602),
 
   -- Admin  (only role=admin can access these — hard-gated in sidebar + backend)
+  ('admin.view',               'Admin module visible',                              'admin', 699),
   ('admin.users.view',         'View user management',                              'admin', 700),
   ('admin.users.manage',       'Create / update users, assign roles & departments', 'admin', 701),
   ('admin.permissions.manage', 'Grant / revoke permissions',                        'admin', 702),
