@@ -649,26 +649,36 @@ export const executeReportS = async (id, params = {}, user = undefined) => {
         }
     }
 
-    // ── SINGLE: unchanged behaviour (positional parameters, flat response) ──
+    // ── SINGLE: named notation, flat response ──
+    // Named notation (p_x => $1) so that an optional (is_required = false) param
+    // left blank is OMITTED from the call and PostgreSQL uses the function's own
+    // DEFAULT for it, instead of forcing an explicit NULL. Required blanks still
+    // error. This matches the multi behaviour below.
     if (type === 'single') {
-        const paramValues = [];
-        const paramPlaceholders = [];
+        const namedArgs = [];
+        const namedValues = [];
 
-        paramConfig.forEach((p, idx) => {
+        for (const p of paramConfig) {
             const value = params[p.param_name];
 
             // Validate required params
             if (p.is_required && isEmptyParam(value)) {
-                throw new ReportError(`Parameter "${p.display_label}" is required.`);
+                throw new ReportError(`Parameter "${p.display_label || p.param_name}" is required.`);
             }
 
-            paramValues.push(!isEmptyParam(value) ? value : null);
-            paramPlaceholders.push(`$${idx + 1}::${safePgType(p.pg_type)}`);
-        });
+            // Optional + blank → skip, so the function DEFAULT applies
+            if (isEmptyParam(value)) continue;
+
+            if (!IDENTIFIER_REGEX.test(p.param_name)) {
+                throw new ReportError(`Invalid parameter name: "${p.param_name}".`);
+            }
+            namedValues.push(value);
+            namedArgs.push(`"${p.param_name}" => $${namedValues.length}::${safePgType(p.pg_type)}`);
+        }
 
         // SELECT only (NEVER CREATE/ALTER/DROP)
-        const sql = `SELECT * FROM "${report.schema_name}"."${functionNames[0]}"(${paramPlaceholders.join(', ')})`;
-        const result = await runFunctionQuery(sql, paramValues);
+        const sql = `SELECT * FROM "${report.schema_name}"."${functionNames[0]}"(${namedArgs.join(', ')})`;
+        const result = await runFunctionQuery(sql, namedValues);
         return { report_type: 'single', ...result };
     }
 
