@@ -7,8 +7,6 @@ import {
 } from '../../controller/postgres/admin/admin_permissions.controller.js';
 import {
   listRolesWithPermissionsC,
-  getRolePermissionsC,
-  setRolePermissionsC,
 } from '../../controller/postgres/admin/admin_role_permissions.controller.js';
 import { requireRole } from '../../middleware/aut_middleware.js';
 
@@ -22,9 +20,7 @@ router.get('/admin/permissions/roles', listRolesC);
 router.get('/admin/permissions/users/:emp_id', getUserPermissionsC);
 router.put('/admin/permissions/users/:emp_id', requireRole('admin'), setUserPermissionsC);
 
-// Role bundles
+// Roles list for the Role Manager (role-wide bundle removed from the model)
 router.get('/admin/permission-roles', listRolesWithPermissionsC);
-router.get('/admin/permission-roles/:role_name', getRolePermissionsC);
-router.put('/admin/permission-roles/:role_name', requireRole('admin'), setRolePermissionsC);
 
 export default router;

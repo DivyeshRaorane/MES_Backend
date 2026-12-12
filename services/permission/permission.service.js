@@ -3,14 +3,18 @@ import pool from '../../db/postgres.js';
 /**
  * Permissions framework service — Role + Department model.
  *
- * Effective permissions for a user =
- *   UNION of role_department_permissions for (role + each department)
- *   OR fall back to role_permissions if no dept-specific bundle exists
+ * Effective permissions for a NON-ADMIN user =
+ *   UNION of role_department_permissions for (role + each of the user's departments)
  *   PLUS  per-user GRANT overrides  (user_permissions granted = true)
  *   MINUS per-user DENY  overrides  (user_permissions granted = false)
  *
- * Admin role always bypasses all checks in middleware — but we still
- * resolve its permissions for the UI catalog display.
+ * There is NO role-wide fallback: access comes only from role+department
+ * bundles and personal overrides. A user with no matching department bundle
+ * (and no personal grant) has no permissions. The old `role_permissions`
+ * table is no longer referenced anywhere in the framework and may be dropped.
+ *
+ * Admin role (role = 'admin') always bypasses all checks in middleware — here
+ * it resolves to the FULL permission catalog, only for the UI catalog display.
  */
 
 /* ── table readiness checks ── */
@@ -20,9 +24,9 @@ const tablesReady = async (client = pool) => {
       `SELECT COUNT(*) AS n
          FROM information_schema.tables
         WHERE table_schema = 'public'
-          AND table_name IN ('permissions','roles','role_permissions','user_permissions')`
+          AND table_name IN ('permissions','roles','user_permissions')`
     );
-    return Number(r.rows[0]?.n) === 4;
+    return Number(r.rows[0]?.n) === 3;
   } catch {
     return false;
   }
@@ -46,10 +50,10 @@ const deptTableReady = async (client = pool) => {
  * Resolve effective permission codes for a user.
  *
  * Resolution order:
- *  1. If role_department_permissions has ANY rows for (role + user's departments)
- *     → use UNION of all matching dept bundles
- *  2. Else fall back to role_permissions for the role
- *  3. Apply user_permissions overrides on top
+ *  0. Admin role → the full permission catalog (display only; admin bypasses).
+ *  1. UNION of role_department_permissions for (role + user's departments).
+ *  2. Apply user_permissions overrides on top (grant adds, deny removes).
+ *  (No role_permissions fallback — role+department + personal only.)
  *
  * @param {string} empId
  * @returns {Promise<string[]>}
@@ -59,7 +63,7 @@ export const getEffectivePermissions = async (empId) => {
   try {
     if (!(await tablesReady())) return [];
 
-    /* ── 1. Get user's role + departments ── */
+    /* ── Get user's role + departments ── */
     const userRes = await pool.query(
       `SELECT u.role,
               COALESCE(
@@ -78,9 +82,15 @@ export const getEffectivePermissions = async (empId) => {
     const { role: roleName, dept_ids } = userRes.rows[0];
     if (!roleName) return [];
 
+    /* ── 0. Admin → full catalog (display only; admin bypasses in middleware) ── */
+    if (String(roleName).toLowerCase() === 'admin') {
+      const allRes = await pool.query(`SELECT code FROM permissions`);
+      return allRes.rows.map(r => r.code);
+    }
+
     let grantCodes = [];
 
-    /* ── 2. Try role + department bundles first ── */
+    /* ── 1. Role + department bundles are the ONLY source of role grants ── */
     if ((await deptTableReady()) && dept_ids.length > 0) {
       const rdpRes = await pool.query(
         `SELECT DISTINCT p.code
@@ -90,26 +100,10 @@ export const getEffectivePermissions = async (empId) => {
             AND rdp.department_id = ANY($2::int[])`,
         [roleName, dept_ids]
       );
-
-      if (rdpRes.rows.length > 0) {
-        /* dept-specific bundle found — use it */
-        grantCodes = rdpRes.rows.map(r => r.code);
-      }
+      grantCodes = rdpRes.rows.map(r => r.code);
     }
 
-    /* ── 3. Fall back to role_permissions if no dept bundle found ── */
-    if (grantCodes.length === 0) {
-      const rpRes = await pool.query(
-        `SELECT p.code
-           FROM role_permissions rp
-           JOIN permissions p ON p.id = rp.permission_id
-          WHERE rp.role_name = $1`,
-        [roleName]
-      );
-      grantCodes = rpRes.rows.map(r => r.code);
-    }
-
-    /* ── 4. Apply per-user overrides ── */
+    /* ── 2. Apply per-user overrides ── */
     const overrides = await pool.query(
       `SELECT p.code, up.granted
          FROM user_permissions up

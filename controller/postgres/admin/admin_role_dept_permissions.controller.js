@@ -127,7 +127,8 @@ export const setRoleDeptPermissionsC = async (req, res) => {
 /**
  * DELETE /admin/role-dept-permissions/:role_name/:department_id
  * Remove the entire bundle for a role + department combination.
- * After deletion the role falls back to role_permissions.
+ * After deletion, users on that role+department get no access from the role
+ * (there is no role-wide fallback) — only their per-user grants remain.
  */
 export const deleteRoleDeptBundleC = async (req, res) => {
   try {

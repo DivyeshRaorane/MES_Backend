@@ -39,9 +39,9 @@ const tablesReady = async () => {
       `SELECT COUNT(*) AS n
          FROM information_schema.tables
         WHERE table_schema = 'public'
-          AND table_name IN ('permissions','role_permissions','user_permissions')`
+          AND table_name IN ('permissions','user_permissions')`
     );
-    return Number(r.rows[0]?.n) === 3;
+    return Number(r.rows[0]?.n) === 2;
   } catch {
     return false;
   }
@@ -81,6 +81,81 @@ export const requirePermission = (permissionCode) => {
       next();
     } catch (err) {
       console.error('requirePermission error:', err.message);
+      return res.status(500).json({ status: 500, message: 'Something went wrong', data: null });
+    }
+  };
+};
+
+/**
+ * Require ANY of the given permission codes (OR).
+ *   requireAnyPermission('admin.masters.fiber_color', 'admin.masters')
+ * Passes if the user holds at least one. Admins always pass.
+ * Matches the frontend convention: can(['a','b']) means ANY.
+ */
+export const requireAnyPermission = (...codes) => {
+  return async (req, res, next) => {
+    try {
+      const role = String(req.user?.role || '').toLowerCase();
+      if (role === 'admin') return next();
+
+      if (FAIL_OPEN_UNTIL_MIGRATED && !(await tablesReady())) return next();
+
+      const empId = req.user?.emp_id;
+      if (!empId) {
+        return res.status(403).json({ status: 403, message: 'Forbidden: no user on token', data: null });
+      }
+
+      const permissions = await getEffectivePermissions(empId);
+      if (!codes.some(c => permissions.includes(c))) {
+        return res.status(403).json({
+          status: 403,
+          message: `Forbidden: need one of '${codes.join("', '")}'`,
+          data: null,
+        });
+      }
+
+      req.permissions = permissions;
+      next();
+    } catch (err) {
+      console.error('requireAnyPermission error:', err.message);
+      return res.status(500).json({ status: 500, message: 'Something went wrong', data: null });
+    }
+  };
+};
+
+/**
+ * Require ALL of the given permission codes (AND), in a single call.
+ *   requireAllPermissions('admin.masters', 'admin.masters.fiber_color')
+ * Passes only if the user holds every code. Admins always pass.
+ * (Equivalent to stacking requirePermission() calls, but resolves once.)
+ */
+export const requireAllPermissions = (...codes) => {
+  return async (req, res, next) => {
+    try {
+      const role = String(req.user?.role || '').toLowerCase();
+      if (role === 'admin') return next();
+
+      if (FAIL_OPEN_UNTIL_MIGRATED && !(await tablesReady())) return next();
+
+      const empId = req.user?.emp_id;
+      if (!empId) {
+        return res.status(403).json({ status: 403, message: 'Forbidden: no user on token', data: null });
+      }
+
+      const permissions = await getEffectivePermissions(empId);
+      const missing = codes.filter(c => !permissions.includes(c));
+      if (missing.length) {
+        return res.status(403).json({
+          status: 403,
+          message: `Forbidden: missing permission(s) '${missing.join("', '")}'`,
+          data: null,
+        });
+      }
+
+      req.permissions = permissions;
+      next();
+    } catch (err) {
+      console.error('requireAllPermissions error:', err.message);
       return res.status(500).json({ status: 500, message: 'Something went wrong', data: null });
     }
   };
