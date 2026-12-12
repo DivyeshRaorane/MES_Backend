@@ -1,12 +1,14 @@
 import pool from '../../db/postgres.js';
 
 /**
- * Calls the fn_real_time_dashboard(p_date) stored function.
+ * Calls the fn_real_time_dashboard(p_from, p_to) stored function.
+ * Both dates default to CURRENT_DATE (today) when not supplied; pass the same
+ * date twice for a single day, or a range for a multi-day view.
  * Returns tower rows + Total row exactly as the function defines.
  */
-export const getDrawSummaryS = async (date = null) => {
-  const result = date
-    ? await pool.query(`SELECT * FROM public.fn_real_time_dashboard($1)`, [date])
+export const getDrawSummaryS = async (from = null, to = null) => {
+  const result = (from && to)
+    ? await pool.query(`SELECT * FROM public.fn_real_time_dashboard($1, $2)`, [from, to])
     : await pool.query(`SELECT * FROM public.fn_real_time_dashboard()`);
 
   return result.rows.map(r => ({

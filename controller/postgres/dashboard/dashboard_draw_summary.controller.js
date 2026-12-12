@@ -2,8 +2,11 @@ import { getDrawSummaryS } from '../../../services/dashboard/dashboard_draw_summ
 
 export const getDrawSummaryC = async (req, res) => {
   try {
-    const { date } = req.query;  // optional ?date=YYYY-MM-DD
-    const data = await getDrawSummaryS(date || null);
+    // optional ?from=YYYY-MM-DD&to=YYYY-MM-DD (range) or legacy ?date=YYYY-MM-DD (single day)
+    const { from, to, date } = req.query;
+    const f = from || date || null;
+    const t = to || date || null;
+    const data = await getDrawSummaryS(f, t);
     res.status(200).json({ success: true, data });
   } catch (error) {
     console.error('Draw Summary Dashboard Error:', error.message);
