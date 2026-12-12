@@ -2,8 +2,9 @@ import { getPtSummaryS } from "../../../../services/dashboard/pt/pt_summary.serv
 
 export const getPtSummaryC = async (req, res) => {
   try {
-    const { date } = req.query; // optional ?date=YYYY-MM-DD
-    const data = await getPtSummaryS(date || null);
+    // optional ?from=YYYY-MM-DD&to=YYYY-MM-DD (range) or legacy ?date=YYYY-MM-DD (single day)
+    const { from, to, date } = req.query;
+    const data = await getPtSummaryS(from || date || null, to || date || null);
     res.status(200).json({ success: true, data });
   } catch (error) {
     console.error("Dashboard PT Summary Error:", error);
