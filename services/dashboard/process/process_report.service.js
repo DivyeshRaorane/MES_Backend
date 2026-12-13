@@ -90,7 +90,9 @@ export const getProcessReportS = async ({ from, to, scope = "range" }) => {
     return o;
   });
 
-  const NUM_BOBBIN = ["fiber_length", "pt_machine", "pt_length", "pt_start", "pt_end", "pos_start", "pos_end"];
+  const NUM_BOBBIN = ["fiber_length", "pt_machine", "pt_length", "pt_start", "pt_end", "pos_start", "pos_end",
+    "drawn_line_speed", "draw_tension", "furnace_power", "furnace_argon", "furnace_he", "tube_he",
+    "co2_flow", "n2_flow", "uv_air"];
   const bobbins = bb.rows.map((r) => {
     const o = { ...r, draw_date: ymd(r.draw_date), pt_date: ymd(r.pt_date) };
     NUM_BOBBIN.forEach((k) => { o[k] = num(r[k]); });
