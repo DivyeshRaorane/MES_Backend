@@ -23,6 +23,7 @@ const COLORED_BOBBIN_COPY_FIELDS = [
     // MFD
     //'mfd_uniformity_1310', 'mfd_uniformity_1550', 'mfd_uniformity_1625', 'mfd_uniformity_1383',
     //'mfd_1310_top', 'mfd_1310_bottom', 'mfd_1550_top', 'mfd_1550_bottom',
+    'mfd_1310_top',
 
     // Step/Spike
     //'step_1310_size', 'step_1550_size', 'step_1625_size', 'step_1383_size',
@@ -57,8 +58,9 @@ const COLORED_BOBBIN_COPY_FIELDS = [
     // Dispersion
     'zero_disp_wave', 'slope_zero_disp',
     'disp_1550', 'disp_1285_1330', 'disp_1270_1340', 'disp_1575',
-    'disp_1460', 'disp_1490', 'slope_1490',
+    'disp_1460', 'disp_1490', 'slope_1490','slope_1550','slope_1290',
     'cd_1460', 'disp_1625', 'disp_1570', 'disp_1260', 'disp_slope',
+    'disp_1270_1360',
 
     // PMD
     'pmd_1310', 'pmd_1550',
