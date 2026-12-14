@@ -22,6 +22,9 @@ export const loadPackingOrderC = async (req, res) => {
         if (error.message === 'Packing Order not found') {
             return res.status(404).json({ success: false, message: error.message });
         }
+        if (error.message === 'Packing Order is not submitted yet') {
+            return res.status(400).json({ success: false, message: error.message });
+        }
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -36,7 +39,7 @@ export const saveTcC = async (req, res) => {
         if (error.code === '23505') {
             return res.status(400).json({ success: false, message: 'TC Number already exists' });
         }
-        if (error.message === 'TC Number is required' || error.message === 'Packing Order is required' || error.message === 'TC already generated for this order') {
+        if (error.message === 'TC Number is required' || error.message === 'Packing Order is required' || error.message === 'TC already generated for this order' || error.message === 'Packing Order is not submitted yet') {
             return res.status(400).json({ success: false, message: error.message });
         }
         res.status(500).json({ success: false, message: error.message });

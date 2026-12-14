@@ -1,4 +1,4 @@
-import { getOrderForPackingS, validateBobbinForPackingS, submitPackingS, getPackingListHistoryS, getPackingListViewS, deletePackingBobbinS, deletePackingBoxS, addBobbinToPackingS } from "../../../services/packing/packing.service.js";
+import { getOrderForPackingS, validateBobbinForPackingS, submitPackingS, getPackingListHistoryS, getPackingListViewS, deletePackingBobbinS, deletePackingBoxS, addBobbinToPackingS, markOrderPackedS } from "../../../services/packing/packing.service.js";
 
 export const getOrderC = async (req, res) => {
     try {
@@ -90,6 +90,26 @@ export const deletePackingBoxC = async (req, res) => {
 
         res.status(200).json({ success: true, message: result.message, removed_count: result.removed_count });
     } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+export const markOrderPackedC = async (req, res) => {
+    try {
+        const { order_no } = req.body;
+        if (!order_no) {
+            return res.status(400).json({ success: false, message: "order_no is required" });
+        }
+
+        const result = await markOrderPackedS(order_no);
+
+        if (!result.success) {
+            return res.status(result.status || 400).json({ success: false, message: result.message });
+        }
+
+        res.status(200).json({ success: true, message: result.message });
+    } catch (error) {
+        console.error("Finalize packing error:", error.message);
         res.status(500).json({ success: false, message: error.message });
     }
 };

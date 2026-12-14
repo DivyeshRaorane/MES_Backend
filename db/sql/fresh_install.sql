@@ -185,6 +185,7 @@ INSERT INTO permissions (code, description, module, sort_order) VALUES
   ('fg.tcgeneration',       'TC generation',           'fg', 503),
   ('fg.orderregister',      'Order register',          'fg', 504),
   ('fg.fiberrejection',     'FG fiber rejection',      'fg', 505),
+  ('fg.dispatchscan',       'Dispatch scan',           'fg', 514),
   ('fg.packing',            'Packing list',            'fg', 506),
   ('fg.modula',             'Modula in/out',           'fg', 507),
   ('fg.dispatch',           'Dispatch',                'fg', 508),

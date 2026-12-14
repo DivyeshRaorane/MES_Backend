@@ -1,6 +1,7 @@
 import { validateColorS, submitColorS } from "../../../services/fg/fg_color.service.js";
 import { validateRewindS, submitRewindS } from "../../../services/fg/fg_rewind.service.js";
 import { getFiberInformationS } from "../../../services/fg/fg_fiber_information.service.js";
+import { getDispatchScanS } from "../../../services/fg/fg_dispatch_scan.service.js";
 
 export const validateColorC = async (req, res) => {
     try {
@@ -72,6 +73,27 @@ export const fiberInformationC = async (req, res) => {
         res.status(200).json({ success: true, data: result.data });
     } catch (error) {
         console.error("Fiber Information Error:", error.message);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+export const dispatchScanC = async (req, res) => {
+    try {
+        const { bobbin_no } = req.params;
+
+        if (!bobbin_no) {
+            return res.status(400).json({ success: false, message: "bobbin_no is required" });
+        }
+
+        const result = await getDispatchScanS(bobbin_no.trim());
+
+        if (!result.success) {
+            return res.status(result.status || 500).json({ success: false, message: result.message });
+        }
+
+        res.status(200).json({ success: true, data: result.data });
+    } catch (error) {
+        console.error("Dispatch Scan Error:", error.message);
         res.status(500).json({ success: false, message: "Internal server error" });
     }
 };

@@ -6,6 +6,8 @@ import { getPvWipC } from "../../controller/postgres/dashboard/qc/pv_wip.control
 import { getD2WipC } from "../../controller/postgres/dashboard/qc/d2_wip.controller.js";
 import { getQc2hrsDashboardC } from "../../controller/postgres/dashboard/qc/qc_2hrs.controller.js";
 import { getQcShiftC } from "../../controller/postgres/dashboard/qc/qc_shift.controller.js";
+import { getQcYieldC } from "../../controller/postgres/dashboard/qc/qc_yield.controller.js";
+import { getQcOtdrAvgC } from "../../controller/postgres/dashboard/qc/qc_otdr_avg.controller.js";
 const router = express.Router();
 router.get("/dashboard/qc-wip", getQcWipC);
 router.get("/dashboard/otdr-wip", getOtdrWipC);
@@ -14,4 +16,6 @@ router.get("/dashboard/pv-wip", getPvWipC);
 router.get("/dashboard/d2-wip", getD2WipC);
 router.get("/dashboard/qc-2hrs", getQc2hrsDashboardC);
 router.get("/dashboard/qc-shift", getQcShiftC);
+router.get("/dashboard/qc-yield", getQcYieldC);
+router.get("/dashboard/qc-otdr-avg", getQcOtdrAvgC);
 export default router;

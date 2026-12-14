@@ -4,7 +4,8 @@ import pool from "../../db/postgres.js";
 export const getPackingOrdersS = async () => {
     const result = await pool.query(`
         SELECT order_no, customer_name, required_km, box_capacity, stack_capacity,
-               created_at, COALESCE(tc_generated, FALSE) as tc_generated
+               created_at, COALESCE(tc_generated, FALSE) as tc_generated,
+               COALESCE(is_packed, FALSE) as is_packed
         FROM packing_order
         ORDER BY created_at DESC
     `);
@@ -22,12 +23,21 @@ export const loadPackingOrderS = async (orderNo) => {
         throw new Error('Packing Order not found');
     }
 
-    // Get bobbins with QC data via LEFT JOIN
+    // A TC can only be built from a submitted (finalized) packing order
+    if (headerResult.rows[0].is_packed !== true) {
+        throw new Error('Packing Order is not submitted yet');
+    }
+
+    // Get bobbins with QC data via LEFT JOIN.
+    // qc.* first so the explicit pob/be columns below always win on any name clash;
+    // optical_length comes from bobbin_entries, billing_length from packing_order_bobbin.
     const bobbinResult = await pool.query(`
         SELECT
-            pob.bobbin_no, pob.length_km, pob.box_no, pob.stack_no,
-            qc.*
+            qc.*,
+            pob.bobbin_no, pob.length_km, pob.billing_length, pob.box_no, pob.stack_no,
+            be.optical_length
         FROM packing_order_bobbin pob
+        LEFT JOIN bobbin_entries be ON be.bobbin_no = pob.bobbin_no
         LEFT JOIN qc_entry qc ON qc.bobbin_no = pob.bobbin_no
         WHERE pob.packing_order = $1
         ORDER BY pob.box_no, pob.stack_no, pob.bobbin_no
@@ -58,12 +68,17 @@ export const saveTcS = async (payload, userId) => {
 
         // Check if TC already generated for this order
         const dupCheck = await client.query(
-            'SELECT tc_generated FROM packing_order WHERE order_no = $1',
+            'SELECT tc_generated, is_packed FROM packing_order WHERE order_no = $1',
             [packing_order]
         );
 
         if (dupCheck.rows.length === 0) {
             throw new Error('Packing Order not found');
+        }
+
+        // A TC can only be generated for a submitted (finalized) packing order
+        if (dupCheck.rows[0].is_packed !== true) {
+            throw new Error('Packing Order is not submitted yet');
         }
 
         if (dupCheck.rows[0].tc_generated === true) {
