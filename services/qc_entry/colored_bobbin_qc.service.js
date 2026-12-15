@@ -381,6 +381,42 @@ const COLORED_BOBBIN_COPY_FIELDS = [
  * into the rewound (child) bobbin's qc_entry_temp row.
  */
 const REWINDING_BOBBIN_COPY_FIELDS = [
+    // MFD
+    'mfd_1310_top',
+
+    // Effective area
+    'effective_area_1310', 'effective_area_1550',
+
+    // Cut-off & MAC
+    'cut_off_top', 'cut_off_bottom', 'cable_cut_off', 'mac_value',
+
+    // Geometry
+    'clad_dia_top', 'clad_dia_bottom',
+    'core_clad_concentricity_top', 'core_clad_concentricity_bottom',
+    'clad_ovality_top', 'clad_ovality_bottom',
+    'core_dia_top', 'core_dia_bottom',
+    'core_ovality_top', 'core_ovality_bottom',
+    'primary_coating_dia_top', 'primary_coating_dia_bottom',
+    'secondary_coating_dia_bottom','secondary_coating_dia_top',
+    'primary_coating_concentricity_top', 'primary_coating_concentricity_bottom',
+    'secondary_coating_concentricity_top', 'secondary_coating_concentricity_bottom',
+    'coating_ovality_top', 'coating_ovality_bottom',
+
+    // Curl
+    'fiber_curl_top', 'fiber_curl_bottom',
+    'curl_defection_top', 'curl_defection_bottom',
+
+    // Dispersion
+    'zero_disp_wave', 'slope_zero_disp',
+    'disp_1550', 'disp_1285_1330', 'disp_1270_1340', 'disp_1575',
+    'disp_1460', 'disp_1490', 'slope_1490','slope_1550','slope_1290',
+    'cd_1460', 'disp_1625', 'disp_1570', 'disp_1260', 'disp_slope',
+    'disp_1270_1360',
+
+    // PMD
+    'pmd_1310', 'pmd_1550',
+
+    // MBend
     'm_100t_50mm_1550', 'm_100t_50mm_1310', 'm_100t_50mm_1625',
     'm_100t_60mm_1550', 'm_100t_60mm_1310', 'm_100t_60mm_1625',
     'm_1t_32mm_1550', 'm_1t_32mm_1310', 'm_1t_32mm_1625',

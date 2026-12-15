@@ -100,7 +100,7 @@ export const getProcessReportS = async ({ from, to, scope = "range" }) => {
   });
 
   const segments = sg.rows.map((r) => ({
-    ...r, start_pos: num(r.start_pos), end_pos: num(r.end_pos), seg_len: num(r.seg_len),
+    ...r, start_pos: num(r.start_pos), end_pos: num(r.end_pos), seg_len: num(r.seg_len), cut_len: num(r.cut_len),
   }));
 
   return { from, to, qc_columns: qcColumns, specs, spools, bobbins, segments };
