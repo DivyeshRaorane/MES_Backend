@@ -123,23 +123,21 @@ export const pvEntryS = async (payload) => {
                 await client.query(
                     `
                     UPDATE pv_entries
-                    SET 
+                    SET
                         pv_type = $1,
                         pv_operator = $2,
                         shift = $3,
-                        pv_date = $4,
-                        pv_time = $5,
-                        pv_remark = $6,
-                        logged_in_user = $7,
+                        pv_date = CURRENT_DATE,
+                        pv_time = CURRENT_TIME,
+                        pv_remark = $4,
+                        logged_in_user = $5,
                         updated_at = NOW()
-                    WHERE bobbin_no = $8
+                    WHERE bobbin_no = $6
                     `,
                     [
                         header.pv_type,
                         header.pv_operator,
                         header.shift,
-                        header.pv_date,
-                        header.pv_time,
                         header.pv_remark,
                         logged_in_user,
                         bobbin.bobbin_no
@@ -150,18 +148,16 @@ export const pvEntryS = async (payload) => {
                 await client.query(
                     `
                     INSERT INTO pv_entries (
-                        pv_type, pv_operator, shift, pv_date, pv_time, pv_remark,
+                        pv_type, pv_operator, shift, pv_remark,
                         bobbin_no, bobbin_fid, spool_id, spool_fid, preform_id,
                         fiber_type, colour, qty_kms, logged_in_user
                     )
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
                     `,
                     [
                         header.pv_type,
                         header.pv_operator,
                         header.shift,
-                        header.pv_date,
-                        header.pv_time,
                         header.pv_remark,
                         bobbin.bobbin_no,
                         bobbin.bobbin_fid,
@@ -262,21 +258,19 @@ export const rePvEntryS = async (payload) => {
             const updateResult = await client.query(
                 `
                 UPDATE pv_entries
-                SET 
+                SET
                     pv_operator = $1,
                     shift = $2,
-                    pv_date = $3,
-                    pv_time = $4,
-                    pv_remark = $5,
-                    logged_in_user = $6,
+                    pv_date = CURRENT_DATE,
+                    pv_time = CURRENT_TIME,
+                    pv_remark = $3,
+                    logged_in_user = $4,
                     updated_at = NOW()
-                WHERE bobbin_no = $7
+                WHERE bobbin_no = $5
                 `,
                 [
                     header.pv_operator,
                     header.shift,
-                    header.pv_date,
-                    header.pv_time,
                     header.pv_remark,
                     logged_in_user,
                     bobbin.bobbin_no
