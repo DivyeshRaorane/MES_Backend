@@ -23,6 +23,11 @@ export const getQcOtdrAvgS = async (from = null, to = null) => {
       ROUND(AVG(avg_lsa_atn_1550)::numeric, 3) AS avg_1550,
       ROUND(AVG(avg_lsa_atn_1625)::numeric, 3) AS avg_1625,
       ROUND(AVG(avg_lsa_atn_1383)::numeric, 3) AS avg_1383,
+      ROUND(AVG(cut_off_top)::numeric, 3)               AS avg_cut_off_top,
+      ROUND(AVG(mfd_1310_top)::numeric, 3)              AS avg_mfd_1310_top,
+      ROUND(AVG(clad_dia_top)::numeric, 3)              AS avg_clad_dia_top,
+      ROUND(AVG(secondary_coating_dia_top)::numeric, 3) AS avg_secondary_coating_dia_top,
+      ROUND(AVG(fiber_curl_top)::numeric, 3)            AS avg_fiber_curl_top,
       COUNT(*) AS entry_count
     FROM qc_entry_temp
     WHERE otdr_test_date IS NOT NULL
@@ -39,6 +44,11 @@ export const getQcOtdrAvgS = async (from = null, to = null) => {
     avg_1550:    num(r.avg_1550),
     avg_1625:    num(r.avg_1625),
     avg_1383:    num(r.avg_1383),
+    avg_cut_off_top:               num(r.avg_cut_off_top),
+    avg_mfd_1310_top:              num(r.avg_mfd_1310_top),
+    avg_clad_dia_top:              num(r.avg_clad_dia_top),
+    avg_secondary_coating_dia_top: num(r.avg_secondary_coating_dia_top),
+    avg_fiber_curl_top:            num(r.avg_fiber_curl_top),
     entry_count: Number(r.entry_count ?? 0),
   };
 };
