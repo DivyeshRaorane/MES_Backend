@@ -14,9 +14,11 @@ export const getPtSummaryS = async (from = null, to = null) => {
   return result.rows.map((r) => ({
     pt_machine:        r.pt_machine,
     total_pt:          Number(r.total_pt ?? 0),
+    pt_scrap:          Number(r.pt_scrap ?? 0),
     yield_4_2:         Number(r.yield_4_2 ?? 0),
     yield_50_4:        Number(r.yield_50_4 ?? 0),
     pt_break:          Number(r.pt_break ?? 0),
     pt_break_per_1000:  Number(r.pt_break_per_1000 ?? 0),
+    draw_scrap:        Number(r.draw_scrap ?? 0),
   }));
 };

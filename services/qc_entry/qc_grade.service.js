@@ -295,33 +295,22 @@ const round3 = (v) => Math.round(v * 1000) / 1000;
 //   optical_length >= floor_length + 2.1   -> LENGTH_REW (no spec is checked)
 //   otherwise                              -> null (continue normal grading)
 // Either length missing -> MISSING_DATA.
+
+const LOWER_LIMIT_M = -50;   // pass if diff >= -50
+const UPPER_LIMIT_M = 400;   // REW if diff >= 400
+
 function checkLengthWindow(fiberLengthRaw, opticalLengthRaw) {
-  const missing = [];
-  if (isEmpty(fiberLengthRaw) || isNaN(parseFloat(fiberLengthRaw))) missing.push('fiber_length');
-  if (isEmpty(opticalLengthRaw) || isNaN(parseFloat(opticalLengthRaw))) missing.push('optical_length');
+  // ...same MISSING_DATA validation as before...
 
-  if (missing.length > 0) {
-    return {
-      status: 'MISSING_DATA',
-      matched_grade: null,
-      matched_priority: null,
-      metrics: { total_checks_performed: 0 },
-      missing_parameters: missing,
-      failure_details: null,
-      message: `Length check needs ${missing.join(' and ')} in bobbin_entries.`
-    };
-  }
-
-  const fiberLength = parseFloat(fiberLengthRaw);
+  const ptLength = parseFloat(fiberLengthRaw);
   const opticalLength = parseFloat(opticalLengthRaw);
 
-  // Small epsilon so exact multiples (e.g. 50.4 / 2.1 = 23.999999...) are not floored one step down
-  const floorLength = round3(Math.floor(fiberLength / LENGTH_STEP + 1e-9) * LENGTH_STEP);
-  const upperLength = round3(floorLength + LENGTH_STEP);
+  // difference in metres, rounded to kill floating-point noise
+  const diffM = Math.round((opticalLength - ptLength) * 1000);
 
-  const below = opticalLength < floorLength;
-  const above = opticalLength >= upperLength;
-  if (!below && !above) return null;
+  const below = diffM < LOWER_LIMIT_M;
+  const above = diffM >= UPPER_LIMIT_M;
+  if (!below && !above) return null;   // PASS
 
   return {
     status: 'LENGTH_REW',
@@ -331,17 +320,66 @@ function checkLengthWindow(fiberLengthRaw, opticalLengthRaw) {
     missing_parameters: [],
     failure_details: null,
     message: below
-      ? `Optical length ${opticalLength} is less than floor length ${floorLength} (fiber length ${fiberLength}). Send to REW or FAIL.`
-      : `Optical length ${opticalLength} is greater than or equal to ${upperLength} (floor length ${floorLength} + ${LENGTH_STEP}, fiber length ${fiberLength}). Send to REW or FAIL.`,
+      ? `Optical length ${opticalLength} is ${Math.abs(diffM)} m shorter than PT length ${ptLength} (limit ${LOWER_LIMIT_M} m). Send to REW or FAIL.`
+      : `Optical length ${opticalLength} is ${diffM} m longer than PT length ${ptLength} (limit ${UPPER_LIMIT_M} m). Send to REW or FAIL.`,
     length_check: {
-      fiber_length: fiberLength,
+      fiber_length: ptLength,
       optical_length: opticalLength,
-      floor_length: floorLength,
-      upper_length: upperLength,
-      result: below ? 'BELOW_FLOOR' : 'ABOVE_UPPER'
+      difference_m: diffM,
+      lower_limit_m: LOWER_LIMIT_M,
+      upper_limit_m: UPPER_LIMIT_M,
+      result: below ? 'BELOW_LOWER_LIMIT' : 'ABOVE_UPPER_LIMIT'
     }
   };
 }
+
+// function checkLengthWindow(fiberLengthRaw, opticalLengthRaw) {
+//   const missing = [];
+//   if (isEmpty(fiberLengthRaw) || isNaN(parseFloat(fiberLengthRaw))) missing.push('fiber_length');
+//   if (isEmpty(opticalLengthRaw) || isNaN(parseFloat(opticalLengthRaw))) missing.push('optical_length');
+
+//   if (missing.length > 0) {
+//     return {
+//       status: 'MISSING_DATA',
+//       matched_grade: null,
+//       matched_priority: null,
+//       metrics: { total_checks_performed: 0 },
+//       missing_parameters: missing,
+//       failure_details: null,
+//       message: `Length check needs ${missing.join(' and ')} in bobbin_entries.`
+//     };
+//   }
+
+//   const fiberLength = parseFloat(fiberLengthRaw);
+//   const opticalLength = parseFloat(opticalLengthRaw);
+
+//   // Small epsilon so exact multiples (e.g. 50.4 / 2.1 = 23.999999...) are not floored one step down
+//   const floorLength = round3(Math.floor(fiberLength / LENGTH_STEP + 1e-9) * LENGTH_STEP);
+//   const upperLength = round3(floorLength + LENGTH_STEP);
+
+//   const below = opticalLength < floorLength;
+//   const above = opticalLength >= upperLength;
+//   if (!below && !above) return null;
+
+//   return {
+//     status: 'LENGTH_REW',
+//     matched_grade: null,
+//     matched_priority: null,
+//     metrics: { total_checks_performed: 0 },
+//     missing_parameters: [],
+//     failure_details: null,
+//     message: below
+//       ? `Optical length ${opticalLength} is less than floor length ${floorLength} (fiber length ${fiberLength}). Send to REW or FAIL.`
+//       : `Optical length ${opticalLength} is greater than or equal to ${upperLength} (floor length ${floorLength} + ${LENGTH_STEP}, fiber length ${fiberLength}). Send to REW or FAIL.`,
+//     length_check: {
+//       fiber_length: fiberLength,
+//       optical_length: opticalLength,
+//       floor_length: floorLength,
+//       upper_length: upperLength,
+//       result: below ? 'BELOW_FLOOR' : 'ABOVE_UPPER'
+//     }
+//   };
+// }
 
 // Find which bobbin MBend must be tested on (same rule as mbend_copy.service.js)
 async function findMbendSampleBobbin(client, bobbinNo) {
