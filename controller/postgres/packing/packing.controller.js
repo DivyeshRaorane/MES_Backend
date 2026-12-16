@@ -9,6 +9,11 @@ export const getOrderC = async (req, res) => {
             return res.status(404).json({ success: false, message: "Order not found." });
         }
 
+        // No active spec (or more than one) for this order's PO — block packing.
+        if (result.error) {
+            return res.status(400).json({ success: false, message: result.message });
+        }
+
         res.status(200).json({ success: true, data: result });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -23,7 +28,9 @@ export const validateBobbinC = async (req, res) => {
         const result = await validateBobbinForPackingS(bobbin_no, order_no);
 
         if (!result.success) {
-            return res.status(400).json({ success: false, message: result.message });
+            // Pass the whole result through so spec-fail details (failed_parameter,
+            // qc_value, spec_min/max, reason) reach the UI for the popup.
+            return res.status(result.status || 400).json(result);
         }
 
         res.status(200).json({ success: true, data: result.data });
@@ -125,7 +132,8 @@ export const addBobbinToPackingC = async (req, res) => {
         const result = await addBobbinToPackingS(order_no, bobbin_no, stack_no, box_no);
 
         if (!result.success) {
-            return res.status(result.status).json({ success: false, message: result.message });
+            // Pass the whole result through so spec-fail details reach the UI for the popup.
+            return res.status(result.status || 400).json(result);
         }
 
         res.status(200).json({ success: true, message: result.message });

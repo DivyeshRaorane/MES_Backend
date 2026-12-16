@@ -1,4 +1,57 @@
 import pool from "../../db/postgres.js";
+import { validateBobbinAgainstSpec } from "../../utils/specValidator.js";
+
+/* Load the single active spec for an order's PO (spec_master.po_number = order_no)
+   together with its mandatory parameter list. Returns null if none / more than one.
+   fiber_color_name is joined in the same way the allocation engine does, so the
+   colour match in the validator works identically. */
+const loadSpecForOrder = async (order_no) => {
+    const specRes = await pool.query(
+        `SELECT sm.*, bc.bobbin_color_name AS fiber_color_name
+         FROM spec_master sm
+         LEFT JOIN bobbin_color bc ON CAST(NULLIF(sm.fiber_color, '') AS INTEGER) = bc.bobbin_color_id
+         WHERE sm.po_number = $1 AND sm.is_active = TRUE
+         ORDER BY sm.spec_id ASC`,
+        [order_no]
+    );
+
+    if (specRes.rows.length === 0) return { spec: null, count: 0, mandatoryParams: [] };
+    if (specRes.rows.length > 1) return { spec: specRes.rows[0], count: specRes.rows.length, mandatoryParams: [] };
+
+    const spec = specRes.rows[0];
+    const manRes = await pool.query(
+        `SELECT mandatory_params FROM spec_mandatory WHERE spec_id = $1`,
+        [spec.spec_id]
+    );
+    const mandatoryParams = manRes.rows.length > 0 && Array.isArray(manRes.rows[0].mandatory_params)
+        ? manRes.rows[0].mandatory_params
+        : [];
+
+    return { spec, count: 1, mandatoryParams };
+};
+
+/* Build the fail payload returned to the UI so it can show the popup. */
+const buildSpecFailResult = (bobbin_no, fail) => {
+    const f = fail || {};
+    let message;
+    if (f.parameter) {
+        const range = `${f.min ?? '—'} to ${f.max ?? '—'}`;
+        message = `Bobbin ${bobbin_no} failed spec on ${f.parameter}: ${f.reason} (value ${f.qc_value ?? 'NULL'}, allowed ${range}).`;
+    } else {
+        message = `Bobbin ${bobbin_no} failed spec: ${f.reason}`;
+    }
+    return {
+        success: false,
+        spec_fail: true,
+        status: 400,
+        failed_parameter: f.parameter || null,
+        qc_value: f.qc_value ?? null,
+        spec_min: f.min ?? null,
+        spec_max: f.max ?? null,
+        reason: f.reason || 'Spec validation failed',
+        message,
+    };
+};
 
 /* QC params (from qc_entry, joined on bobbin_entries.fid = qc_entry.bobbin_fid)
    shown against each scanned bobbin. pmd_1310 is aliased to pmd. */
@@ -40,14 +93,24 @@ export const getOrderForPackingS = async (order_no) => {
         return null;
     }
 
+    // Spec gate: an active spec must exist for this order's PO before packing can start.
+    const { count } = await loadSpecForOrder(order_no);
+    if (count === 0) {
+        return { error: 'NO_SPEC', message: `No active specification found for order ${order_no}. Please create a spec first, then come back to pack.` };
+    }
+    if (count > 1) {
+        return { error: 'MULTI_SPEC', message: `Multiple active specifications found for order ${order_no}. Please keep only one active spec for this PO.` };
+    }
+
     return result.rows[0];
 };
 
 export const validateBobbinForPackingS = async (bobbin_no, order_no) => {
     // Check bobbin exists (+ QC params for display against the bobbin)
     const bobbinResult = await pool.query(
-        `SELECT b.bobbin_no, b.fiber_length, b.optical_length, b.is_qc_out, b.dispatch_status,
+        `SELECT b.bobbin_no, b.fid, b.fiber_length, b.optical_length, b.is_qc_out, b.dispatch_status,
                 b.lock, b.lock_reason, b.product_type, b.final_grade,
+                b.pt_strain, b.preform_vendor_id, b.fiber_color, b.coating_type,
                 ${QC_SELECT}
          FROM bobbin_entries b
          LEFT JOIN qc_entry q ON b.fid = q.bobbin_fid
@@ -83,6 +146,24 @@ export const validateBobbinForPackingS = async (bobbin_no, order_no) => {
 
     if (packCheck.rows.length > 0) {
         return { success: false, message: "Bobbin already packed in this order." };
+    }
+
+    // Spec validation against the order's PO spec (spec_master.po_number = order_no)
+    const { spec, count, mandatoryParams } = await loadSpecForOrder(order_no);
+    if (count === 0) {
+        return { success: false, message: `No active specification found for order ${order_no}. Please create a spec first.` };
+    }
+    if (count > 1) {
+        return { success: false, message: `Multiple active specifications found for order ${order_no}. Please keep only one active spec.` };
+    }
+
+    // Load the full QC row (the display subset above does not carry every min_/max_ param)
+    const qcRow = await pool.query(`SELECT * FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`, [bobbin_no]);
+    const qcData = qcRow.rows[0] || {};
+
+    const verdict = validateBobbinAgainstSpec(bobbin, qcData, spec, mandatoryParams);
+    if (!verdict.passed) {
+        return buildSpecFailResult(bobbin_no, verdict.fail);
     }
 
     const data = {
@@ -344,6 +425,20 @@ export const addBobbinToPackingS = async (order_no, bobbin_no, stack_no, box_no)
     // Validate dispatch_status is NO before adding
     if (bobbinData.rows[0].dispatch_status !== 'NO') {
         return { success: false, status: 400, message: `Cannot add bobbin. Dispatch status is '${bobbinData.rows[0].dispatch_status}', expected 'NO'.` };
+    }
+
+    // Spec validation (server-side safety — same gate as scan-time validation)
+    const { spec, count, mandatoryParams } = await loadSpecForOrder(order_no);
+    if (count === 0) {
+        return { success: false, status: 400, message: `No active specification found for order ${order_no}. Please create a spec first.` };
+    }
+    if (count > 1) {
+        return { success: false, status: 400, message: `Multiple active specifications found for order ${order_no}. Please keep only one active spec.` };
+    }
+    const qcRow = await pool.query(`SELECT * FROM qc_entry WHERE bobbin_no = $1 LIMIT 1`, [bobbin_no]);
+    const verdict = validateBobbinAgainstSpec(bobbinData.rows[0], qcRow.rows[0] || {}, spec, mandatoryParams);
+    if (!verdict.passed) {
+        return buildSpecFailResult(bobbin_no, verdict.fail);
     }
 
     // Check box capacity from packing_order
