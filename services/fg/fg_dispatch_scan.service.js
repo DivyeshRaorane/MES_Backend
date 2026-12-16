@@ -34,6 +34,7 @@ export const getDispatchScanS = async (bobbin_no) => {
             q.coating_ovality_top,
             q.fiber_curl_top,
             q.zero_disp_wave,
+            q.slope_zero_disp,
             q.disp_1550,
             q.disp_1625,
             q.pmd_1310             AS pmd
@@ -92,6 +93,7 @@ export const getDispatchScanS = async (bobbin_no) => {
         coating_ovality_top: row.coating_ovality_top,
         fiber_curl_top: row.fiber_curl_top,
         zero_disp_wave: row.zero_disp_wave,
+        slope_zero_disp: row.slope_zero_disp,
         disp_1550: row.disp_1550,
         disp_1625: row.disp_1625,
         pmd: row.pmd,

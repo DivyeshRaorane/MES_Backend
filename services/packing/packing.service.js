@@ -8,7 +8,7 @@ const QC_SELECT = `
     q.core_clad_concentricity_top, q.clad_ovality_top, q.primary_coating_dia_top,
     q.secondary_coating_dia_top, q.primary_coating_concentricity_top,
     q.secondary_coating_concentricity_top, q.coating_ovality_top, q.fiber_curl_top,
-    q.zero_disp_wave, q.disp_1550, q.disp_1625, q.pmd_1310 AS pmd`;
+    q.zero_disp_wave, q.slope_zero_disp, q.disp_1550, q.disp_1625, q.pmd_1310 AS pmd`;
 
 const QC_KEYS = [
     "avg_lsa_atn_1310", "avg_lsa_atn_1550", "avg_lsa_atn_1625", "avg_lsa_atn_1383",
@@ -16,7 +16,7 @@ const QC_KEYS = [
     "core_clad_concentricity_top", "clad_ovality_top", "primary_coating_dia_top",
     "secondary_coating_dia_top", "primary_coating_concentricity_top",
     "secondary_coating_concentricity_top", "coating_ovality_top", "fiber_curl_top",
-    "zero_disp_wave", "disp_1550", "disp_1625", "pmd",
+    "zero_disp_wave", "slope_zero_disp", "disp_1550", "disp_1625", "pmd",
 ];
 
 /* Billing length = floor(optical_length / b_l_ratio) * b_l_ratio.
