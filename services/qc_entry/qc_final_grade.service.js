@@ -56,8 +56,11 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
         [bobbin_no]
     );
 
-    // Step 1b: bobbins marked for H2 are not eligible for final grade
-    if (d2Res.rows[0].for_h2 === true) {
+    // Step 1b: bobbins marked for H2 are not eligible for final grade.
+    // Only enforce this when a d2_issue row actually exists. If there is no
+    // d2_issue row, bypass the for_h2 check and fall through to the PV/D2
+    // completeness check below (which returns "Pending: D2" if is_d2 isn't set).
+    if (d2Res.rows.length > 0 && d2Res.rows[0].for_h2 === true) {
         return { bobbin_no, status: 'error', message: 'Bobbin is marked for H2, not eligible for final grade' };
     }
 
