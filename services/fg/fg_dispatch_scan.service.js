@@ -12,7 +12,7 @@ export const getDispatchScanS = async (bobbin_no) => {
         SELECT
             b.bobbin_no,
             b.fid                  AS bobbin_fid,
-            b.optical_length,
+            b.fiber_length,
             b.product_type,
             b.final_grade,
             b.is_qc_out,
@@ -72,7 +72,7 @@ export const getDispatchScanS = async (bobbin_no) => {
         // From bobbin_entries
         bobbin_no: row.bobbin_no,
         bobbin_fid: row.bobbin_fid,
-        optical_length: row.optical_length,
+        fiber_length: row.fiber_length,
         product_type: row.product_type,
         final_grade: row.final_grade,
         // From qc_entry

@@ -471,7 +471,7 @@ export const addBobbinToPackingS = async (order_no, bobbin_no, stack_no, box_no)
     }
 
     const length_km = bobbinData.rows[0].fiber_length || bobbinData.rows[0].length_km || 0;
-    const billing_length = computeBillingLength(bobbinData.rows[0].optical_length, orderData.rows[0].b_l_ratio);
+    const billing_length = computeBillingLength(bobbinData.rows[0].fiber_length, orderData.rows[0].b_l_ratio);
 
     // Insert into packing_order_bobbin
     await pool.query(

@@ -9,7 +9,7 @@ import pool from "../../db/postgres.js";
 // the frontend only reads the fields it needs for the chosen pattern.
 //
 // Data sources (all keyed by bobbin_no unless noted):
-//   bobbin_entries.optical_length           -> length
+//   bobbin_entries.fiber_length             -> length  (floored to a multiple of 2.1)
 //   bobbin_entries.fiber_color              -> fiber_color
 //   "Single Mode Optical Fiber" + bobbin_entries.product_type -> fiber_info (heading text)
 //   qc_entry.avg_lsa_atn_1310               -> attn1310
@@ -83,7 +83,7 @@ export const getBobbinLabelsS = async (bobbinNos, pattern) => {
             be.bobbin_no,
             be.product_type              AS product_type,
             be.fiber_color               AS fiber_color,
-            be.optical_length            AS length,
+            be.fiber_length              AS length,
             qc.avg_lsa_atn_1310          AS attn1310,
             qc.avg_lsa_atn_1550          AS attn1550,
             qc.avg_lsa_atn_1383          AS attn1383,
