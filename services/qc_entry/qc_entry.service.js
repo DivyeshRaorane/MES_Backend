@@ -107,8 +107,50 @@ export const fetchBobbinQcS = async (bobbin_no) => {
             //      row via the ON CONFLICT upsert below).
             const notFinalizedYet = existsInFinal.rows.length === 0;
             if (notFinalizedYet || isRewOrFail) {
-                // Copy qc_entry_temp data into qc_entry
-                const tempRow = tempCheck.rows[0];
+                // Before freezing temp -> qc_entry, run MBend copy + MAC calc so the
+                // values copied into qc_entry reflect the sample bobbin's MBend data and
+                // the freshly computed mac_value. mbendCopyS only writes to qc_entry_temp.
+                // On a thrown error, log and proceed with the copy (tolerant, like the rest
+                // of this flow). If it returns an alert (sample MBend not ready / spec fail /
+                // missing mandatory value) we must NOT finalize yet: skip the copy and return
+                // the alert so the operator completes MBend on the sample first.
+                // Note: mbendCopyS raises these alerts only for product types where MBend is
+                // expected (e.g. A1/A2); D-type (G652D250), full_mbend, no-sample etc. return
+                // no alert flag and fall through to the normal copy below.
+                let mbendResult = null;
+                try {
+                    mbendResult = await mbendCopyS(bobbin_no);
+                } catch (mbendErr) {
+                    console.error(`[fetchBobbinQcS] mbendCopyS (finalize) error for ${bobbin_no}:`, mbendErr.message);
+                }
+
+                const finalizeBlocked = !!(mbendResult && (mbendResult.mbend_alert || mbendResult.mbend_missing_value || mbendResult.mbend_spec_failed));
+                if (finalizeBlocked) {
+                    const data1 = await safeGetBobbinStatus(bobbin_no);
+                    // Re-fetch temp so the returned data reflects any mac/partial updates mbendCopyS made.
+                    const qcTempAlert = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
+                    return {
+                        success: true,
+                        source: "temp",
+                        editable: true,
+                        finalize_blocked: true,
+                        message: mbendResult.message,
+                        mbend_alert: mbendResult.mbend_alert ?? false,
+                        mbend_missing_value: mbendResult.mbend_missing_value ?? false,
+                        mbend_spec_failed: mbendResult.mbend_spec_failed ?? false,
+                        sample_bobbin_no: mbendResult.sample_bobbin_no ?? null,
+                        missing_columns: mbendResult.missing_columns,
+                        spec_violations: mbendResult.spec_violations,
+                        data: { ...qcTempAlert.rows[0], fiber_length: fiberLengthVal, draw_tower_no, pt_machine_no, coating_type, fiber_color: fiberColorVal },
+                        data1
+                    };
+                }
+
+                // Copy qc_entry_temp data into qc_entry.
+                // Re-read the temp row AFTER mbendCopyS so the INSERT uses the just-updated
+                // MBend values + mac_value (tempCheck was read before mbendCopyS ran).
+                const freshTemp = await pool.query(`SELECT * FROM qc_entry_temp WHERE bobbin_no = $1`, [bobbin_no]);
+                const tempRow = freshTemp.rows[0] || tempCheck.rows[0];
                 const excludeFields = ['created_at', 'updated_at', 'logged_in_user'];
                 const columns = Object.keys(tempRow).filter(k => !excludeFields.includes(k));
                 const values = columns.map(k => tempRow[k] === '' ? null : tempRow[k]);
