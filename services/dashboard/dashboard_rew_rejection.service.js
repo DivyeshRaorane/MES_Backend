@@ -5,6 +5,7 @@ const mapRows = (rows) => rows.map(r => ({
   pt_machine_no: r.pt_machine_no,
   section:       r.section,
   main_reason:   r.main_reason,
+  sub_reason:    r.sub_reason,
   rejection_km:  Number(r.rejection_km ?? 0),
   bobbin_count:  Number(r.bobbin_count ?? 0),
 }));
