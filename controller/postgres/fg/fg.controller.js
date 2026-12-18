@@ -1,7 +1,13 @@
 import { validateColorS, submitColorS } from "../../../services/fg/fg_color.service.js";
 import { validateRewindS, submitRewindS } from "../../../services/fg/fg_rewind.service.js";
 import { getFiberInformationS } from "../../../services/fg/fg_fiber_information.service.js";
-import { getDispatchScanS } from "../../../services/fg/fg_dispatch_scan.service.js";
+import {
+    getDispatchScanS,
+    saveDispatchScanDraftS,
+    getDispatchScanDraftS,
+    deleteDispatchScanDraftS,
+    clearDispatchScanDraftS,
+} from "../../../services/fg/fg_dispatch_scan.service.js";
 
 export const validateColorC = async (req, res) => {
     try {
@@ -94,6 +100,64 @@ export const dispatchScanC = async (req, res) => {
         res.status(200).json({ success: true, data: result.data });
     } catch (error) {
         console.error("Dispatch Scan Error:", error.message);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+/* ── Dispatch Scan DRAFT (shared list) ── */
+
+// POST /fg/dispatch-scan/draft  body { bobbin_no }
+export const saveDispatchScanDraftC = async (req, res) => {
+    try {
+        const bobbin_no = (req.body?.bobbin_no || "").trim();
+
+        if (!bobbin_no) {
+            return res.status(400).json({ success: false, message: "bobbin_no is required" });
+        }
+
+        await saveDispatchScanDraftS(bobbin_no);
+        res.status(201).json({ success: true });
+    } catch (error) {
+        console.error("Dispatch Scan Draft Save Error:", error.message);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+// GET /fg/dispatch-scan/draft
+export const getDispatchScanDraftC = async (req, res) => {
+    try {
+        const result = await getDispatchScanDraftS();
+        res.status(200).json({ success: true, data: result.data });
+    } catch (error) {
+        console.error("Dispatch Scan Draft List Error:", error.message);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+// DELETE /fg/dispatch-scan/draft/:bobbin_no
+export const deleteDispatchScanDraftC = async (req, res) => {
+    try {
+        const bobbin_no = (req.params?.bobbin_no || "").trim();
+
+        if (!bobbin_no) {
+            return res.status(400).json({ success: false, message: "bobbin_no is required" });
+        }
+
+        await deleteDispatchScanDraftS(bobbin_no);
+        res.status(200).json({ success: true });
+    } catch (error) {
+        console.error("Dispatch Scan Draft Delete Error:", error.message);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+};
+
+// DELETE /fg/dispatch-scan/draft  (clear all)
+export const clearDispatchScanDraftC = async (req, res) => {
+    try {
+        await clearDispatchScanDraftS();
+        res.status(200).json({ success: true });
+    } catch (error) {
+        console.error("Dispatch Scan Draft Clear Error:", error.message);
         res.status(500).json({ success: false, message: "Internal server error" });
     }
 };

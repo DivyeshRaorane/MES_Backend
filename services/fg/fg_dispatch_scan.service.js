@@ -101,3 +101,47 @@ export const getDispatchScanS = async (bobbin_no) => {
 
     return { success: true, data };
 };
+
+/* ──────────────────────────────────────────────────────────────
+   Dispatch Scan — shared DRAFT list (table: dispatch_scan_draft)
+
+   Global list (not per-user): every bobbin scanned is saved here so
+   the screen can be rehydrated after navigation / refresh, and anyone
+   with access to the screen sees the same list in scan sequence.
+   Requires db/sql/dispatch_scan_draft.sql to be applied.
+   ────────────────────────────────────────────────────────────── */
+
+// Insert a bobbin into the draft list. Re-scanning an existing bobbin
+// is a harmless no-op thanks to ON CONFLICT DO NOTHING.
+export const saveDispatchScanDraftS = async (bobbin_no) => {
+    await pool.query(
+        `INSERT INTO dispatch_scan_draft (bobbin_no)
+         VALUES ($1)
+         ON CONFLICT (bobbin_no) DO NOTHING`,
+        [bobbin_no]
+    );
+    return { success: true };
+};
+
+// All saved bobbins in scan sequence (oldest first).
+export const getDispatchScanDraftS = async () => {
+    const result = await pool.query(
+        `SELECT bobbin_no FROM dispatch_scan_draft ORDER BY id ASC`
+    );
+    return { success: true, data: result.rows.map((r) => r.bobbin_no) };
+};
+
+// Remove a single bobbin (row delete / stale cleanup on reload).
+export const deleteDispatchScanDraftS = async (bobbin_no) => {
+    await pool.query(
+        `DELETE FROM dispatch_scan_draft WHERE bobbin_no = $1`,
+        [bobbin_no]
+    );
+    return { success: true };
+};
+
+// Clear the whole list (Clear button).
+export const clearDispatchScanDraftS = async () => {
+    await pool.query(`DELETE FROM dispatch_scan_draft`);
+    return { success: true };
+};
