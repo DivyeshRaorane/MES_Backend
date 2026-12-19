@@ -219,8 +219,9 @@ export const fetchBobbinQcS = async (bobbin_no) => {
     // handleColoredBobbinQcS inserts a new row, or fills ONLY the empty parameters of
     // an existing row — values already on the child bobbin are never replaced.
     // Normal (PT) bobbins return immediately inside it (pt_entry check).
+    let coloredResult = null;
     try {
-        await handleColoredBobbinQcS(bobbin_no);
+        coloredResult = await handleColoredBobbinQcS(bobbin_no);
     } catch (coloredErr) {
         console.error(`[fetchBobbinQcS] handleColoredBobbinQcS error for ${bobbin_no}:`, coloredErr.message);
     }
@@ -272,6 +273,10 @@ export const fetchBobbinQcS = async (bobbin_no) => {
         data: { ...qcTempFinal.rows[0], fiber_length: fiberLengthVal,draw_tower_no,pt_machine_no,coating_type, fiber_color: fiberColorVal },
         data1,
         cable_cutoff_mandatory_popup: mfdResult?.cable_cutoff_mandatory_popup ?? false,
+        color_dia_alert: coloredResult?.color_dia_alert ?? false,
+        color_dia_message: coloredResult?.color_dia_message ?? null,
+        color_dia_copied: coloredResult?.color_dia_copied ?? false,
+        color_dia_copied_from: coloredResult?.color_dia_copied_from ?? null,
         ...mbendPending
     };
 };

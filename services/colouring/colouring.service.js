@@ -10,6 +10,73 @@ const validationError = (message) => {
 
 const round3 = (v) => Number(Number(v).toFixed(3));
 
+// Sampling rule: at most SAMPLE_INTERVAL consecutive non-sample good bobbins are
+// allowed per (current_color + machine_no) group. The next one (the 16th) must be
+// marked as a sample. A group with no sample yet forces its first bobbin to be one.
+const SAMPLE_INTERVAL = 15;
+
+/**
+ * How many good bobbins have been coloured since the last SAMPLE bobbin, within a
+ * (current_color + machine_no) group. Counts only good entries (not scrap, real
+ * bobbin_no). `executor` is a pool or an in-transaction client.
+ *   - no sample yet in the group -> sample_required = true (first must be a sample)
+ *   - otherwise                  -> sample_required = (count since last sample >= SAMPLE_INTERVAL)
+ */
+const bobbinsSinceLastSample = async (executor, currentColor, machineNo) => {
+    const lastSample = await executor.query(
+        `SELECT colouring_id
+           FROM coloring_entry
+          WHERE COALESCE(is_sample, false) = true
+            AND current_color = $1
+            AND machine_no = $2
+            AND COALESCE(is_scrap, false) = false
+            AND bobbin_no IS NOT NULL
+            AND bobbin_no <> ''
+          ORDER BY colouring_id DESC
+          LIMIT 1`,
+        [currentColor, machineNo]
+    );
+
+    if (lastSample.rows.length === 0) {
+        return { bobbins_since_sample: null, last_sample_colouring_id: null, sample_required: true };
+    }
+
+    const lastSampleId = lastSample.rows[0].colouring_id;
+    const countRes = await executor.query(
+        `SELECT COUNT(*)::int AS n
+           FROM coloring_entry
+          WHERE current_color = $1
+            AND machine_no = $2
+            AND colouring_id > $3
+            AND COALESCE(is_scrap, false) = false
+            AND bobbin_no IS NOT NULL
+            AND bobbin_no <> ''`,
+        [currentColor, machineNo, lastSampleId]
+    );
+    const n = countRes.rows[0].n;
+    return { bobbins_since_sample: n, last_sample_colouring_id: lastSampleId, sample_required: n >= SAMPLE_INTERVAL };
+};
+
+/**
+ * Pre-submit check for the colouring screen: tells the UI whether the bobbin about
+ * to be saved must be marked as a sample (for its current_color + machine_no).
+ */
+export const colourSampleCheckS = async (current_color, machine_no) => {
+    const currentColor = String(current_color || "").trim();
+    const machineNo = machine_no === "" || machine_no === null || machine_no === undefined ? null : Number(machine_no);
+    if (!currentColor || machineNo === null || !Number.isInteger(machineNo)) {
+        return { success: false, message: "current_color and a valid machine_no are required." };
+    }
+    const info = await bobbinsSinceLastSample(pool, currentColor, machineNo);
+    return {
+        success: true,
+        sample_required: info.sample_required,
+        bobbins_since_sample: info.bobbins_since_sample,
+        no_prior_sample: info.last_sample_colouring_id === null,
+        interval: SAMPLE_INTERVAL,
+    };
+};
+
 export const scanForColouringS = async (bobbin_no) => {
     // Find pending fg_color record
     const fgResult = await pool.query(
@@ -60,12 +127,14 @@ export const saveColouringS = async (payload) => {
         bobbin_no, parent_bobbin_no, fg_color_id, original_color, require_color,
         color_batch_code, fiber_length, is_scrap, machine_no,
         die_change, generated_fid, bobbin_type, operator,
-        bobbin_color, remark, logged_in_user
+        bobbin_color, remark, logged_in_user, is_sample
     } = payload || {};
 
     // ── Input checks (nothing touched yet) ──
     // good vs scrap is decided by is_scrap, never by whether a FID was sent
     const isScrap = is_scrap === true || is_scrap === "true";
+    // a scrap is never a sample
+    const isSample = !isScrap && (is_sample === true || is_sample === "true");
 
     if (!fg_color_id) throw validationError("Colouring request id is missing. Please scan the bobbin again.");
 
@@ -176,16 +245,32 @@ export const saveColouringS = async (payload) => {
             );
         }
 
+        // Step 4.9: Sampling rule — a good bobbin that is NOT marked as a sample is
+        // blocked when its (current_color + machine_no) group requires one: no sample
+        // yet (first must be a sample), or SAMPLE_INTERVAL good bobbins already since
+        // the last sample (this would be the 16th). Checked inside the transaction so
+        // nothing is written when it fails.
+        if (!isScrap && !isSample && machineNo !== null) {
+            const sampleInfo = await bobbinsSinceLastSample(client, require_color, machineNo);
+            if (sampleInfo.sample_required) {
+                throw validationError(
+                    sampleInfo.last_sample_colouring_id === null
+                        ? `This is the first bobbin for colour ${require_color} on machine ${machineNo}. Please mark it as a sample and test Colour Dia.`
+                        : `This is bobbin #${sampleInfo.bobbins_since_sample + 1} after the last sample for colour ${require_color} on machine ${machineNo}. Please mark this bobbin as a sample and test Colour Dia.`
+                );
+            }
+        }
+
         // Step 5: coloring_entry (a scrap has no bobbin_no and no FID)
         await client.query(
             `INSERT INTO coloring_entry (
                 bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
                 fiber_length, is_scrap, machine_no, fid,
-                bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+                bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change, is_sample
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
             [childBobbinNo, parentBobbinNo, original_color, require_color, color_batch_code,
              length, isScrap, machineNo, newFid,
-             bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change || null]
+             bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change || null, isSample]
         );
 
         // Step 6: fg_color

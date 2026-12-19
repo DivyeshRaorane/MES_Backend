@@ -550,7 +550,8 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
 
         // Step 1: Check if bobbin exists in coloring_entry
         const coloringResult = await client.query(
-            `SELECT bobbin_no, parent_bobbin_no FROM coloring_entry WHERE bobbin_no = $1 LIMIT 1`,
+            `SELECT bobbin_no, parent_bobbin_no, is_sample, current_color, colouring_id, machine_no
+               FROM coloring_entry WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
         );
 
@@ -806,6 +807,85 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             parentRow: parentQcData
         });
 
+        // Step 6: Colour Dia (secondary_coating_dia_top) — sample bobbin handling.
+        // secondary_coating_dia_top is intentionally NOT in COLORED_BOBBIN_COPY_FIELDS,
+        // so it is never copied from the parent. For coloured bobbins it is sourced here:
+        //   - SAMPLE bobbin (coloring_entry.is_sample = true): Colour Dia must be measured
+        //     by hand -> alert if the value is still empty.
+        //   - NON-SAMPLE bobbin: inherit Colour Dia from the first (earliest colouring_id)
+        //     sample bobbin of the SAME current_color. If that sample's value is empty,
+        //     alert to test the sample first. If no sample exists for the colour, skip.
+        // In all cases: if the scanned bobbin already has a Colour Dia value, do nothing.
+        let color_dia_alert = false;
+        let color_dia_message = null;
+        let color_dia_copied = false;
+        let color_dia_copied_from = null;
+
+        const is_sample = coloringRecord.is_sample === true;
+        const current_color = coloringRecord.current_color;
+        const colouring_id = coloringRecord.colouring_id;
+        const machine_no = coloringRecord.machine_no;
+
+        // Current Colour Dia value on the scanned bobbin's qc_entry_temp row (if the row exists)
+        const childDiaRes = await client.query(
+            `SELECT secondary_coating_dia_top FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+            [bobbin_no]
+        );
+        const childHasColorDia = childDiaRes.rows.length > 0
+            && !isEmptyValue(childDiaRes.rows[0].secondary_coating_dia_top);
+
+        if (is_sample) {
+            // Sample bobbin: Colour Dia is measured manually. Alert only if still empty.
+            if (!childHasColorDia) {
+                color_dia_alert = true;
+                color_dia_message = `${bobbin_no} is the sample colour bobbin — please do the Colour Dia test for it.`;
+            }
+        } else if (!childHasColorDia) {
+            // Non-sample bobbin with no Colour Dia yet: inherit from the first sample
+            // bobbin of the same colour AND same machine (earliest colouring_id before this one).
+            const sampleSibRes = await client.query(
+                `SELECT bobbin_no
+                   FROM coloring_entry
+                  WHERE COALESCE(is_sample, false) = true
+                    AND current_color = $1
+                    AND colouring_id < $2
+                    AND machine_no = $3
+                    AND COALESCE(is_scrap, false) = false
+                    AND bobbin_no IS NOT NULL
+                    AND bobbin_no <> ''
+                  ORDER BY colouring_id ASC
+                  LIMIT 1`,
+                [current_color, colouring_id, machine_no]
+            );
+
+            if (sampleSibRes.rows.length > 0) {
+                const sample_bobbin_no = sampleSibRes.rows[0].bobbin_no;
+                const sampleDiaRes = await client.query(
+                    `SELECT secondary_coating_dia_top FROM qc_entry_temp WHERE bobbin_no = $1 LIMIT 1`,
+                    [sample_bobbin_no]
+                );
+                const sampleDia = sampleDiaRes.rows[0]?.secondary_coating_dia_top;
+
+                if (!isEmptyValue(sampleDia)) {
+                    // Sample has a value -> copy it into the scanned bobbin.
+                    // rowCount guard: the scanned row may be absent (e.g. fid_missing).
+                    const updDia = await client.query(
+                        `UPDATE qc_entry_temp SET secondary_coating_dia_top = $1 WHERE bobbin_no = $2`,
+                        [sampleDia, bobbin_no]
+                    );
+                    if (updDia.rowCount > 0) {
+                        color_dia_copied = true;
+                        color_dia_copied_from = sample_bobbin_no;
+                    }
+                } else {
+                    // Sample exists but its Colour Dia is empty -> test the sample first.
+                    color_dia_alert = true;
+                    color_dia_message = `${sample_bobbin_no} is the sample colour bobbin — please do the Colour Dia test for it first.`;
+                }
+            }
+            // No sample sibling found for this colour -> skip silently.
+        }
+
         await client.query("COMMIT");
         return {
             success: true,
@@ -814,6 +894,10 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             action: colFill.action,                   // 'inserted' | 'filled' | 'none'
             copied_fields: colFill.copied_fields,
             skipped_fields: colFill.skipped_fields,
+            color_dia_alert,                          // true -> show color_dia_message to operator
+            color_dia_message,
+            color_dia_copied,                         // true -> secondary_coating_dia_top inherited
+            color_dia_copied_from,                    // sample bobbin_no the value came from
             message: colFill.reason === 'fid_missing'
                 ? "FID missing in bobbin_entries for colored bobbin: " + bobbin_no
                 : `Colored bobbin QC: ${colFill.copied_fields.length} parameter(s) ${colFill.action === 'inserted' ? 'inserted' : 'filled'} from parent ${parent_bobbin_no}, ${colFill.skipped_fields.length} kept (already had a value).`

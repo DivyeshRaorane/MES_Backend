@@ -30,7 +30,10 @@ const formatStepLength = (val) => {
     const num = Number(val);
     if (Number.isNaN(num)) return "";
 
-    const flooredMultiple = Math.floor(num / STEP) * STEP;
+    // +1e-9 epsilon guards the exact-multiple case against float error,
+    // e.g. 29.4 / 2.1 = 13.9999999… which would wrongly floor to 13 (→ 27.3)
+    // instead of 14 (→ 29.4). Matches computeBillingLength in packing.service.js.
+    const flooredMultiple = Math.floor(num / STEP + 1e-9) * STEP;
     // Clean floating-point artifacts like 50.400000000000006 -> 50.4
     return Number(flooredMultiple.toFixed(6));
 };

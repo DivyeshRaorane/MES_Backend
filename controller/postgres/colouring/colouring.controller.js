@@ -1,4 +1,4 @@
-import { scanForColouringS, saveColouringS, getJobCardsS, getJobCardBobbinsS } from "../../../services/colouring/colouring.service.js";
+import { scanForColouringS, saveColouringS, getJobCardsS, getJobCardBobbinsS, colourSampleCheckS } from "../../../services/colouring/colouring.service.js";
 
 export const scanColouringC = async (req, res) => {
     try {
@@ -27,6 +27,20 @@ export const saveColouringC = async (req, res) => {
     }
 };
 
+
+export const colourSampleCheckC = async (req, res) => {
+    try {
+        const { current_color, machine_no } = req.query;
+        const result = await colourSampleCheckS(current_color, machine_no);
+        if (!result.success) {
+            return res.status(400).json(result);
+        }
+        res.status(200).json(result);
+    } catch (error) {
+        console.error("Colour Sample Check Error:", error.message);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
 
 export const getJobCardsC = async (req, res) => {
     try {
