@@ -114,7 +114,7 @@ export const submitQcOutS = async (payload) => {
             // then re-reads the up-to-date is_qc_out and is correctly skipped
             // by check #2 below if the first call already completed it.
             const bobbinResult = await client.query(
-                `SELECT bobbin_no, fid, product_type, is_qc_out, d2_issue, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 FOR UPDATE`,
+                `SELECT bobbin_no, fid, material_code, product_type, is_qc_out, d2_issue, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 FOR UPDATE`,
                 [bobbin_no]
             );
 
@@ -188,7 +188,8 @@ export const submitQcOutS = async (payload) => {
             );
 
             // 8. Queue a stock_transfer row for this bobbin
-            const material_code = `SMF${(bobbin.product_type || "").toString().trim()}`;
+            // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+            const material_code = bobbin.material_code || `SMF${(bobbin.product_type || "").toString().trim()}`;
 
             // Issuing location depends on whether this bobbin actually went
             // through D2: d2_issue = true -> issuing from D2N2 (normal QC-out

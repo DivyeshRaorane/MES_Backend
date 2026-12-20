@@ -526,7 +526,7 @@ export const save14DayEntryS = async (payload) => {
         // Only for bobbins still sitting in D2N2 (d2_issue = true, not QC-out),
         // and only once per bobbin (skip if a D2N2 -> 1207 UD5 row exists).
         const stockRes = await client.query(
-            `SELECT bobbin_no, product_type, fiber_length
+            `SELECT bobbin_no, material_code, product_type, fiber_length
                FROM bobbin_entries
               WHERE bobbin_no = ANY($1)
                 AND d2_issue = true
@@ -545,7 +545,8 @@ export const save14DayEntryS = async (payload) => {
             );
             if (existing.rows.length > 0) continue;
 
-            const material_code = `SMF${(be.product_type || "").toString().trim()}`;
+            // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+            const material_code = be.material_code || `SMF${(be.product_type || "").toString().trim()}`;
             await client.query(
                 `INSERT INTO transactions (
                     type, comp_material_code, plant, s_location, comp_batch,

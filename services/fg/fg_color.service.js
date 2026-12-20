@@ -82,12 +82,13 @@ export const submitColorS = async (payload) => {
                 [bobbin.bobbin_no]
             );
 
-            // Fetch product_type for the stock_transfer row
+            // Fetch material_code (+ product_type) for the stock_transfer row
             const beResult = await client.query(
-                `SELECT product_type FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+                `SELECT material_code, product_type FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
                 [bobbin.bobbin_no]
             );
-            const material_code = `SMF${(beResult.rows[0]?.product_type || "").toString().trim()}`;
+            // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+            const material_code = beResult.rows[0]?.material_code || `SMF${(beResult.rows[0]?.product_type || "").toString().trim()}`;
 
             // Queue a location-to-location (311) transfer in the unified
             // transactions table for the SAP posting scheduler.

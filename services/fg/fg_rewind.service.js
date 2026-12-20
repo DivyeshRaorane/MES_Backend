@@ -224,12 +224,13 @@ export const submitRewindS = async (payload) => {
             // (311) transfer in the unified transactions table for the SAP
             // posting scheduler, mirroring submitColorS.
             if (from === 'FG') {
-                // Fetch product_type + fiber_length for the stock_transfer row
+                // Fetch material_code (+ product_type, fiber_length) for the stock_transfer row
                 const beResult = await client.query(
-                    `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+                    `SELECT material_code, product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
                     [bobbin.bobbin_no]
                 );
-                const material_code = `SMF${(beResult.rows[0]?.product_type || "").toString().trim()}`;
+                // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+                const material_code = beResult.rows[0]?.material_code || `SMF${(beResult.rows[0]?.product_type || "").toString().trim()}`;
                 const comp_quantity = beResult.rows[0]?.fiber_length || bobbin.total_length || 0;
 
                 await client.query(
@@ -258,13 +259,14 @@ export const submitRewindS = async (payload) => {
                 // and hasn't gone through QC-out yet, queue the same UD5 LTL
                 // transfer but sourced from D2N2 instead of 1206.
                 const beResult = await client.query(
-                    `SELECT product_type, fiber_length, d2_issue, is_qc_out FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+                    `SELECT material_code, product_type, fiber_length, d2_issue, is_qc_out FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
                     [bobbin.bobbin_no]
                 );
                 const be = beResult.rows[0];
 
                 if (be?.d2_issue === true && be?.is_qc_out === false) {
-                    const material_code = `SMF${(be.product_type || "").toString().trim()}`;
+                    // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+                    const material_code = be.material_code || `SMF${(be.product_type || "").toString().trim()}`;
                     const comp_quantity = be.fiber_length || bobbin.total_length || 0;
 
                     await client.query(

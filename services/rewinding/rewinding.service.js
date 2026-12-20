@@ -271,11 +271,19 @@ export const saveRewindingS = async (payload) => {
         const parentData = await client.query(
             `SELECT fid, spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
                     product_type, pt_machine_no, fiber_color, drawn_length, drawn_date, pt_date,
-                    preform_vendor_id, is_d2
+                    preform_vendor_id, is_d2, material_code
                FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
             [trackBobbin]
         );
         const parent = parentData.rows[0] || null;
+
+        // Material code for this rewind: reuse the parent bobbin's stored
+        // material_code so the child row AND its SAP transaction stay identical
+        // to the parent (PT-origin "SMF...", colour-origin "COL...", etc.).
+        // No "SMF" fallback on purpose: a parent with no material_code yields
+        // NULL, so a good entry fails loudly in insertSapTransaction rather than
+        // silently stamping the wrong (SMF) code.
+        const materialCode = parent?.material_code || null;
 
         // Step 3: good entry -> FID made here (under the lock), checks on the child
         let newFid = null;
@@ -339,14 +347,15 @@ export const saveRewindingS = async (payload) => {
             await client.query(`UPDATE qc_entry_temp SET is_rew_done = true WHERE bobbin_no = $1`, [trackBobbin]);
         }
 
-        // Step 6: child bobbin
+        // Step 6: child bobbin (material_code inherited from the parent, computed above)
         if (!isScrap) {
             await client.query(
                 `INSERT INTO bobbin_entries (
                     bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
                     spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date,preform_vendor_id, is_d2
-                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date,preform_vendor_id, is_d2,
+                    material_code
+                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
                 [
                     childBobbinNo, newFid, length,
                     parent.fiber_color, operator, logged_in_user,
@@ -354,7 +363,8 @@ export const saveRewindingS = async (payload) => {
                     parent.fiber_type, parent.spool_fid, parent.preform_type,
                     parent.product_type, parent.pt_machine_no,
                     parent.drawn_length, parent.drawn_date, parent.pt_date, parent.preform_vendor_id,
-                    parent.is_d2 || false
+                    parent.is_d2 || false,
+                    materialCode
                 ]
             );
         }
@@ -371,17 +381,12 @@ export const saveRewindingS = async (payload) => {
         // SAP Transaction Insert (FG + component)
         //   good entry -> fg = good  (type FG):    fg_batch = child,  comp_batch = parent
         //   scrap      -> fg = scrap (type SCRAP): fg_batch = parent, comp_batch = parent
-        // Material code (FG and component) = "SMF" + parent's product_type.
+        // Material code (FG and component) = the parent bobbin's material_code
+        // (the same value stored on the child above), so MES and SAP agree.
         // Reuses the SAME client so it stays in this transaction.
         //-------------------------
-        const sapProductType = parent?.product_type || null;
-        let sapFgMaterialCode = null;
-        let sapCompMaterialCode = null;
-        if (sapProductType) {
-            const sapMaterialCode = "SMF" + String(sapProductType).trim();
-            sapFgMaterialCode = sapMaterialCode;
-            sapCompMaterialCode = sapMaterialCode;
-        }
+        const sapFgMaterialCode = materialCode;
+        const sapCompMaterialCode = materialCode;
 
         await insertSapTransaction({
             fg: isScrap ? "scrap" : "good",

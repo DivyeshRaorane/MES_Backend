@@ -245,6 +245,12 @@ export const ptEntryS = async (payload) => {
             const extra = extraResult.rows[0] || {};
             const combinedProductType = [extra.product_type, extra.process_type].filter(Boolean).map(s => s.trim()).join('');
 
+            // Material code for this bobbin = "SMF" + product_type + process_type.
+            // combinedProductType already holds product_type + process_type, so this
+            // matches the code d2_issue derives live from bobbin_entries.product_type.
+            // Null when there is no product_type at all (avoid a meaningless "SMF").
+            const materialCode = combinedProductType ? "SMF" + combinedProductType : null;
+
             // Get pt_strain from pt_allocation
             const ptAllocResult = await client.query(
                 `SELECT pt_strain FROM pt_allocation WHERE spool_id = $1 LIMIT 1`,
@@ -278,10 +284,11 @@ export const ptEntryS = async (payload) => {
                     fiber_type,
                     pt_strain,
                     preform_vendor_id,
-                    coating_type
+                    coating_type,
+                    material_code
                 )
                 VALUES (
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
                 )
                 `,
                 [
@@ -304,7 +311,8 @@ export const ptEntryS = async (payload) => {
                     extra.preform_type || null,
                     ptStrain,
                     extra.preform_vendor_id || null,
-                    extra.coating_type
+                    extra.coating_type,
+                    materialCode
                 ]
             );
         }

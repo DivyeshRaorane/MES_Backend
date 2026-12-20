@@ -136,7 +136,7 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
         // the movement (existing -> new) in transactions. Also grab fiber_length
         // to store as the moved quantity (qty).
         const existingRes = await client.query(
-            `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
+            `SELECT material_code, product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
             [bobbin_no]
         );
         const existingProductType = existingRes.rows[0]?.product_type ?? null;
@@ -144,6 +144,9 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
             ? `SMF${existingProductType}`
             : 'SMF';
         const qty = existingRes.rows[0]?.fiber_length ?? null;
+        // OLD/issuing code = the bobbin's stored material_code; fall back to
+        // "SMF" + product_type (combinedProductType) for legacy NULLs.
+        const oldMaterialCode = existingRes.rows[0]?.material_code || combinedProductType;
 
         await client.query(
             `UPDATE qc_entry_temp SET product_type = $2 WHERE bobbin_no = $1`,
@@ -156,8 +159,8 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
         );
 
         await client.query(
-            `UPDATE bobbin_entries SET product_type = $2 WHERE bobbin_no = $1`,
-            [bobbin_no, 'G657A1250']
+            `UPDATE bobbin_entries SET product_type = $2, material_code = $3 WHERE bobbin_no = $1`,
+            [bobbin_no, 'G657A1250', upgradedProductType]
         );
 
         // ud_type 'UD6' tags this MTM row so it's clear which follow-up lane
@@ -167,7 +170,7 @@ const processFinalGradePromotion = async (client, bobbin_no) => {
                 type, comp_material_code, issg_or_rcvg_material,
                 comp_batch, comp_quantity, ud_required, ud_type, status, created_at
             ) VALUES ('MTM', $1, $2, $3, $4, false, 'UD6', false, current_timestamp)`,
-            [combinedProductType, upgradedProductType, bobbin_no, qty]
+            [oldMaterialCode, upgradedProductType, bobbin_no, qty]
         );
     }
 

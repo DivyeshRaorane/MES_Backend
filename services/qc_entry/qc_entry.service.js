@@ -550,7 +550,7 @@ export const submitQcEntryS = async (payload) => {
                 // record the movement (existing -> new) in material_move.
                 // Also grab fiber_length to store as the moved quantity (qty).
                 const existingRes = await client.query(
-                    `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
+                    `SELECT material_code, product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
                     [bobbin_no]
                 );
                 const existingProductType = existingRes.rows[0]?.product_type ?? null;
@@ -558,6 +558,9 @@ export const submitQcEntryS = async (payload) => {
   ? `SMF${existingProductType}` 
   : 'SMF';
                 const qty = existingRes.rows[0]?.fiber_length ?? null;
+                // OLD/issuing code = the bobbin's stored material_code; fall back to
+                // "SMF" + product_type (combinedProductType) for legacy NULLs.
+                const oldMaterialCode = existingRes.rows[0]?.material_code || combinedProductType;
 
                 await client.query(
                     `UPDATE qc_entry_temp SET product_type = $2 WHERE bobbin_no = $1`,
@@ -570,7 +573,7 @@ export const submitQcEntryS = async (payload) => {
                 );
 
                 await client.query(
-                    `UPDATE bobbin_entries SET product_type = $2 WHERE bobbin_no = $1`,
+                    `UPDATE bobbin_entries SET product_type = $2, material_code = $2 WHERE bobbin_no = $1`,
                     [bobbin_no, upgradedProductType]
                 );
 
@@ -587,7 +590,7 @@ export const submitQcEntryS = async (payload) => {
                         type, comp_material_code, issg_or_rcvg_material,
                         comp_batch, comp_quantity, ud_required, ud_type, status, created_at
                     ) VALUES ('MTM', $1, $2, $3, $4, false, 'UD6', false, current_timestamp)`,
-                    [combinedProductType, upgradedProductType, bobbin_no, qty]
+                    [oldMaterialCode, upgradedProductType, bobbin_no, qty]
                 );
             }
 

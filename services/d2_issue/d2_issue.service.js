@@ -161,13 +161,15 @@ export const submitD2IssueS = async (payload) => {
                 [final_batch_id, bobbin.bobbin_no]
             );
 
-            // Fetch product_type and fiber_length for the stock_transfer row
+            // Fetch material_code (+ product_type, fiber_length) for the stock_transfer row
             const beResult = await client.query(
-                `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+                `SELECT material_code, product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
                 [bobbin.bobbin_no]
             );
             const beRow = beResult.rows[0] || {};
-            const material_code = `SMF${(beRow.product_type || "").toString().trim()}`;
+            // Use the bobbin's stored material_code (SMF.../COL...); fall back to
+            // "SMF" + product_type for legacy bobbins whose column is still NULL.
+            const material_code = beRow.material_code || `SMF${(beRow.product_type || "").toString().trim()}`;
             const fiber_length = beRow.fiber_length ?? null;
 
             // Queue a location-to-location (311) transfer in the unified
@@ -370,11 +372,12 @@ export const addBobbinsToRunningBatchS = async (payload, logged_in_user) => {
 
             // Create stock transfer transaction
             const beResult = await client.query(
-                `SELECT product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
+                `SELECT material_code, product_type, fiber_length FROM bobbin_entries WHERE bobbin_no = $1`,
                 [bobbin.bobbin_no]
             );
             const beRow = beResult.rows[0] || {};
-            const material_code = `SMF${(beRow.product_type || "").toString().trim()}`;
+            // Stored material_code (SMF.../COL...); fall back to "SMF" + product_type for legacy NULLs.
+            const material_code = beRow.material_code || `SMF${(beRow.product_type || "").toString().trim()}`;
 
             await client.query(`
                 INSERT INTO transactions (

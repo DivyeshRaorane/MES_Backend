@@ -192,7 +192,8 @@ export const saveColouringS = async (payload) => {
         // Step 2: parent data (child bobbin + SAP material code)
         const parentResult = await client.query(
             `SELECT fid, spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2,
+                    material_code
                FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
             [parentBobbinNo]
         );
@@ -225,13 +226,17 @@ export const saveColouringS = async (payload) => {
         }
 
         // Step 4: SAP material codes (checked before anything is written)
-        //   comp_material_code = "SMF" + product_type of the parent
+        //   comp_material_code = the parent bobbin's stored material_code
         //   fg_material_code   = col_material_code where product = product_type AND color = require_color
+        //                        (this coloured code is also stored on the child bobbin)
         const sapProductType = parent?.product_type ? String(parent.product_type).trim() : null;
         let sapFgMaterialCode = null;
         let sapCompMaterialCode = null;
         if (sapProductType) {
-            sapCompMaterialCode = "SMF" + sapProductType;
+            // Component = the parent bobbin being consumed: use its stored
+            // material_code directly (not a recomputed "SMF" + product_type), so a
+            // coloured or otherwise non-SMF parent is still represented correctly.
+            sapCompMaterialCode = parent.material_code || null;
             const sapFgMatResult = await client.query(
                 `SELECT material_code FROM col_material_code WHERE product = $1 AND color = $2 LIMIT 1`,
                 [sapProductType, require_color]
@@ -290,14 +295,16 @@ export const saveColouringS = async (payload) => {
                 `INSERT INTO bobbin_entries (
                     bobbin_no, fid, fiber_length, fiber_color, operator, logged_in_user,
                     spool_id, tower_no, preform_id, fiber_type, spool_fid, preform_type,
-                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2
-                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+                    product_type, pt_machine_no, drawn_length, drawn_date, pt_date, preform_vendor_id, is_d2,
+                    material_code
+                ) VALUES ($1,$2,$3::numeric,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
                 [
                     childBobbinNo, newFid, length, require_color, operator, logged_in_user,
                     parent.spool_id, parent.tower_no, parent.preform_id, parent.fiber_type,
                     parent.spool_fid, parent.preform_type, parent.product_type, parent.pt_machine_no,
                     parent.drawn_length, parent.drawn_date, parent.pt_date, parent.preform_vendor_id,
-                    parent.is_d2 || false
+                    parent.is_d2 || false,
+                    sapFgMaterialCode
                 ]
             );
         }
