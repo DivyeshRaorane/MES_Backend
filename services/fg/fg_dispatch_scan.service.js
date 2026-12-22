@@ -1,5 +1,17 @@
 import pool from "../../db/postgres.js";
 
+/* Floor a length DOWN to the nearest multiple of `step` (e.g. 2.1 / 4.2).
+   The +1e-9 epsilon guards the exact-multiple case against float error.
+   Matches formatStepLength in bobbin_label.service.js. Returns null when the
+   input is missing so the frontend renders a blank. */
+const floorToStep = (val, step) => {
+    if (val === null || val === undefined || val === "") return null;
+    const num = Number(val);
+    if (Number.isNaN(num)) return null;
+    const floored = Math.floor(num / step + 1e-9) * step;
+    return Number(floored.toFixed(6));
+};
+
 /* ──────────────────────────────────────────────────────────────
    Dispatch Scan lookup.
    Flow:
@@ -13,6 +25,8 @@ export const getDispatchScanS = async (bobbin_no) => {
             b.bobbin_no,
             b.fid                  AS bobbin_fid,
             b.fiber_length,
+            b.optical_length,
+            b.fiber_color,
             b.product_type,
             b.final_grade,
             b.is_qc_out,
@@ -73,6 +87,11 @@ export const getDispatchScanS = async (bobbin_no) => {
         bobbin_no: row.bobbin_no,
         bobbin_fid: row.bobbin_fid,
         fiber_length: row.fiber_length,
+        optical_length: row.optical_length,
+        // fiber_length floored to 2.1 / 4.2 multiples ("set lengths")
+        set_length_21: floorToStep(row.fiber_length, 2.1),
+        set_length_42: floorToStep(row.fiber_length, 4.2),
+        fiber_color: row.fiber_color,
         product_type: row.product_type,
         final_grade: row.final_grade,
         // From qc_entry

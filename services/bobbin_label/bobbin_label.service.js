@@ -22,18 +22,24 @@ import pool from "../../db/postgres.js";
 
 
 
-//For floor with 2.1
-const STEP = 2.1;
+// Billed-length flooring step. The user picks one per print run (2.1 or 4.2);
+// the billed length is floored DOWN to the nearest multiple of that step.
+const DEFAULT_STEP = 2.1;
 
-const formatStepLength = (val) => {
+// Valid flooring steps — keep in sync with the frontend's step dropdown.
+export const VALID_STEPS = [2.1, 4.2];
+
+const formatStepLength = (val, step = DEFAULT_STEP) => {
     if (val === null || val === undefined || val === "") return "";
     const num = Number(val);
     if (Number.isNaN(num)) return "";
 
+    const s = VALID_STEPS.includes(Number(step)) ? Number(step) : DEFAULT_STEP;
+
     // +1e-9 epsilon guards the exact-multiple case against float error,
     // e.g. 29.4 / 2.1 = 13.9999999… which would wrongly floor to 13 (→ 27.3)
     // instead of 14 (→ 29.4). Matches computeBillingLength in packing.service.js.
-    const flooredMultiple = Math.floor(num / STEP + 1e-9) * STEP;
+    const flooredMultiple = Math.floor(num / s + 1e-9) * s;
     // Clean floating-point artifacts like 50.400000000000006 -> 50.4
     return Number(flooredMultiple.toFixed(6));
 };
@@ -76,9 +82,10 @@ const toMfg = (ts) => {
  *
  * @param {string[]} bobbinNos - trimmed, de-duplicated bobbin numbers
  * @param {number}   pattern   - 1 | 2 | 3
+ * @param {number}   [step]    - billed-length flooring step (2.1 | 4.2)
  * @returns {Promise<Array<Object>>} one record per *found* bobbin
  */
-export const getBobbinLabelsS = async (bobbinNos, pattern) => {
+export const getBobbinLabelsS = async (bobbinNos, pattern, step = DEFAULT_STEP) => {
     // Single batched query — WHERE bobbin_no = ANY(...) instead of N queries.
     const result = await pool.query(
         `
@@ -108,7 +115,7 @@ export const getBobbinLabelsS = async (bobbinNos, pattern) => {
             bobbin_no: row.bobbin_no,
             fiber_info: `${FIBER_INFO_PREFIX} ${toLabelValue(row.product_type).trim()}`.trim(),
             fiber_color: toLabelValue(row.fiber_color),
-            length: formatStepLength(row.length),
+            length: formatStepLength(row.length, step),
             mfg: toMfg(row.mfg_date),
         };
 

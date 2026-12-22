@@ -1,11 +1,11 @@
-import { getBobbinLabelsS, VALID_PATTERNS } from "../../../services/bobbin_label/bobbin_label.service.js";
+import { getBobbinLabelsS, VALID_PATTERNS, VALID_STEPS } from "../../../services/bobbin_label/bobbin_label.service.js";
 
 // POST /api/bobbin/labels
-// Body: { bobbin_nos: string[], pattern: 1|2|3 }
+// Body: { bobbin_nos: string[], pattern: 1|2|3, step?: 2.1|4.2 }
 // Returns label/sticker data for a batch of bobbins.
 export const getBobbinLabelsC = async (req, res) => {
     try {
-        const { bobbin_nos, pattern } = req.body || {};
+        const { bobbin_nos, pattern, step } = req.body || {};
 
         // ── Validation ──────────────────────────────────────────────────────
         if (!Array.isArray(bobbin_nos) || bobbin_nos.length === 0) {
@@ -29,8 +29,14 @@ export const getBobbinLabelsC = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid pattern" });
         }
 
+        // Billed-length flooring step: optional, defaults to 2.1 when omitted.
+        const stepNum = step === undefined || step === null ? 2.1 : Number(step);
+        if (!VALID_STEPS.includes(stepNum)) {
+            return res.status(400).json({ success: false, message: "Invalid step" });
+        }
+
         // ── Fetch ───────────────────────────────────────────────────────────
-        const data = await getBobbinLabelsS(cleaned, patternNum);
+        const data = await getBobbinLabelsS(cleaned, patternNum, stepNum);
 
         // None found -> success with empty data (frontend handles this as "no records").
         return res.status(200).json({ success: true, data });
