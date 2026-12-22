@@ -266,16 +266,38 @@ export const saveColouringS = async (payload) => {
             }
         }
 
+        // Master parent (the original PT-made bobbin at the root of the chain),
+        // for tracing across repeated colouring / rewinding. If this parent was
+        // itself produced by an earlier colour/rewind entry, inherit that row's
+        // master; otherwise the parent is the PT-origin bobbin and is the master.
+        const masterParentResult = await client.query(
+            `SELECT master_parent_bobbin_no
+               FROM (
+                    SELECT master_parent_bobbin_no, created_at
+                      FROM rewinding_entry
+                     WHERE bobbin_no = $1 AND COALESCE(is_scrap, false) = false AND bobbin_no <> ''
+                    UNION ALL
+                    SELECT master_parent_bobbin_no, created_at
+                      FROM coloring_entry
+                     WHERE bobbin_no = $1 AND COALESCE(is_scrap, false) = false AND bobbin_no <> ''
+               ) t
+              WHERE master_parent_bobbin_no IS NOT NULL
+              ORDER BY created_at ASC
+              LIMIT 1`,
+            [parentBobbinNo]
+        );
+        const masterParentBobbinNo = masterParentResult.rows[0]?.master_parent_bobbin_no || parentBobbinNo;
+
         // Step 5: coloring_entry (a scrap has no bobbin_no and no FID)
         await client.query(
             `INSERT INTO coloring_entry (
                 bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
                 fiber_length, is_scrap, machine_no, fid,
-                bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change, is_sample
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+                bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change, is_sample, master_parent_bobbin_no
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
             [childBobbinNo, parentBobbinNo, original_color, require_color, color_batch_code,
              length, isScrap, machineNo, newFid,
-             bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change || null, isSample]
+             bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change || null, isSample, masterParentBobbinNo]
         );
 
         // Step 6: fg_color
@@ -344,13 +366,13 @@ export const saveColouringS = async (payload) => {
                 `INSERT INTO coloring_entry (
                     bobbin_no, parent_bobbin_no, original_color, current_color, color_batch_code,
                     fiber_length, is_scrap, machine_no, fid,
-                    bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+                    bobbin_type, operator, bobbin_color, remark, logged_in_user, die_change, master_parent_bobbin_no
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
                 ["", parentBobbinNo, original_color, require_color, color_batch_code,
                  autoScrapLength, true, machineNo, null,
                  bobbin_type, operator, bobbin_color,
                  `Auto scrap of leftover balance (<= ${AUTO_SCRAP_THRESHOLD} KM)`,
-                 logged_in_user, null]
+                 logged_in_user, null, masterParentBobbinNo]
             );
 
             await client.query(

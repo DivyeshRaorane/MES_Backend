@@ -3,7 +3,9 @@ import {
     createDrawUserC, updateDrawUserC,
     getAllDrawTowersC, createDrawTowerC, updateDrawTowerC,
     getAllFiberCutReasonsC, createFiberCutReasonC, updateFiberCutReasonC,
-    getAllWindingObsC, createWindingObsC, updateWindingObsC
+    getAllWindingObsC, createWindingObsC, updateWindingObsC,
+    getAllDrawRejectionReasonsC, getActiveDrawRejectionReasonsC,
+    createDrawRejectionReasonC, updateDrawRejectionReasonC
 } from '../../controller/postgres/admin/draw_management.controller.js';
 import { requireRole } from '../../middleware/aut_middleware.js';
 
@@ -32,5 +34,13 @@ router.put('/admin/fibercutreasons/:dfcr_id', requireRole("admin"), updateFiberC
 router.get('/admin/windingobservations', getAllWindingObsC);
 router.post('/admin/windingobservations', requireRole("admin"), createWindingObsC);
 router.put('/admin/windingobservations/:wind_obs_id', requireRole("admin"), updateWindingObsC);
+
+// Draw Rejection Reasons
+// Public dropdown read (active only) — used by PT Entry rejection dropdown
+router.get('/draw-rejection-reason', getActiveDrawRejectionReasonsC);
+// Admin CRUD
+router.get('/admin/drawrejectionreasons', getAllDrawRejectionReasonsC);
+router.post('/admin/drawrejectionreasons', requireRole("admin"), createDrawRejectionReasonC);
+router.put('/admin/drawrejectionreasons/:draw_rejection_reason_id', requireRole("admin"), updateDrawRejectionReasonC);
 
 export default router;

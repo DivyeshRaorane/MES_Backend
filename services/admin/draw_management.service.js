@@ -165,3 +165,63 @@ export const updateWindingObsS = async (wind_obs_id, data) => {
     );
     return result.rows[0];
 };
+
+// --- Draw Rejection Reasons ---
+// Admin list: all reasons (including disabled, so admins can re-enable).
+export const getAllDrawRejectionReasonsS = async () => {
+    const result = await pool.query(`SELECT * FROM draw_rejection_reason ORDER BY draw_rejection_reason_id`);
+    return result.rows;
+};
+
+// Dropdown read (PT Entry): only active (non-disabled) reasons.
+export const getActiveDrawRejectionReasonsS = async () => {
+    const result = await pool.query(
+        `SELECT * FROM draw_rejection_reason WHERE disable = FALSE ORDER BY draw_rejection_reason_id`
+    );
+    return result.rows;
+};
+
+export const createDrawRejectionReasonS = async (data) => {
+    const reason_name = data.reason_name?.trim();
+
+    if (!reason_name) {
+        throw new Error("reason_name is required");
+    }
+
+    // Unique check (case-insensitive)
+    const existing = await pool.query(
+        `SELECT * FROM draw_rejection_reason WHERE LOWER(reason_name) = LOWER($1)`,
+        [reason_name]
+    );
+    if (existing.rows.length > 0) {
+        return { duplicate: true, message: "Rejection reason already exists" };
+    }
+
+    const result = await pool.query(
+        `INSERT INTO draw_rejection_reason (reason_name) VALUES ($1) RETURNING *`,
+        [reason_name]
+    );
+    return result.rows[0];
+};
+
+export const updateDrawRejectionReasonS = async (draw_rejection_reason_id, data) => {
+    const reason_name = data.reason_name?.trim();
+    const { disable } = data;
+
+    if (reason_name) {
+        // Unique check excluding current ID
+        const existing = await pool.query(
+            `SELECT * FROM draw_rejection_reason WHERE LOWER(reason_name) = LOWER($1) AND draw_rejection_reason_id != $2`,
+            [reason_name, draw_rejection_reason_id]
+        );
+        if (existing.rows.length > 0) {
+            return { duplicate: true, message: "Rejection reason already exists" };
+        }
+    }
+
+    const result = await pool.query(
+        `UPDATE draw_rejection_reason SET reason_name = COALESCE($1, reason_name), disable = COALESCE($2, disable) WHERE draw_rejection_reason_id = $3 RETURNING *`,
+        [reason_name || null, disable !== undefined ? disable : null, draw_rejection_reason_id]
+    );
+    return result.rows[0];
+};

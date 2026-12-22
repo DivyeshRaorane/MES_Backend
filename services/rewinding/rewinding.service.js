@@ -311,16 +311,38 @@ export const saveRewindingS = async (payload) => {
             if (dupCheck.rows.length > 0) throw validationError("This bobbin_no already exists in bobbin entries.");
         }
 
+        // Master parent (the original PT-made bobbin at the root of the chain),
+        // for tracing across repeated rewinding / colouring. If this parent was
+        // itself produced by an earlier rewind/colour entry, inherit that row's
+        // master; otherwise the parent is the PT-origin bobbin and is the master.
+        const masterParentResult = await client.query(
+            `SELECT master_parent_bobbin_no
+               FROM (
+                    SELECT master_parent_bobbin_no, created_at
+                      FROM rewinding_entry
+                     WHERE bobbin_no = $1 AND COALESCE(is_scrap, false) = false AND bobbin_no <> ''
+                    UNION ALL
+                    SELECT master_parent_bobbin_no, created_at
+                      FROM coloring_entry
+                     WHERE bobbin_no = $1 AND COALESCE(is_scrap, false) = false AND bobbin_no <> ''
+               ) t
+              WHERE master_parent_bobbin_no IS NOT NULL
+              ORDER BY created_at ASC
+              LIMIT 1`,
+            [trackBobbin]
+        );
+        const masterParentBobbinNo = masterParentResult.rows[0]?.master_parent_bobbin_no || trackBobbin;
+
         // Step 4: rewinding_entry (a scrap has no bobbin_no and no FID)
         await client.query(
             `INSERT INTO rewinding_entry (
                 parent_bobbin_no, bobbin_no, fiber_length, is_scrap, fid,
                 machine_no, rew_reason, rew_type, bobbin_type, operator,
-                bobbin_colour, remark, logged_in_user
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                bobbin_colour, remark, logged_in_user, master_parent_bobbin_no
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
             [trackBobbin, childBobbinNo, length, isScrap,
              newFid, machine_no, rew_reason, rew_type,
-             bobbin_type, operator, bobbin_color, remark, logged_in_user]
+             bobbin_type, operator, bobbin_color, remark, logged_in_user, masterParentBobbinNo]
         );
 
         // Step 5: fg_rewind
@@ -414,13 +436,13 @@ export const saveRewindingS = async (payload) => {
                 `INSERT INTO rewinding_entry (
                     parent_bobbin_no, bobbin_no, fiber_length, is_scrap, fid,
                     machine_no, rew_reason, rew_type, bobbin_type, operator,
-                    bobbin_colour, remark, logged_in_user
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                    bobbin_colour, remark, logged_in_user, master_parent_bobbin_no
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
                 [trackBobbin, "", autoScrapLength, true,
                  null, machine_no, rew_reason, rew_type,
                  bobbin_type, operator, bobbin_color,
                  `Auto scrap of leftover balance (<= ${AUTO_SCRAP_THRESHOLD} KM)`,
-                 logged_in_user]
+                 logged_in_user, masterParentBobbinNo]
             );
 
             await client.query(
