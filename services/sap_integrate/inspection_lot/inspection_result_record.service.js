@@ -147,7 +147,7 @@ const COLORED_CHAR_MAP = [
     { sap: "ATN1550", column: "avg_lsa_atn_1550", topBottom: false, inspchar: "30" },
     { sap: "ATN1383", column: "avg_lsa_atn_1383", topBottom: false, inspchar: "40" },
     { sap: "ATN1625", column: "avg_lsa_atn_1625", topBottom: false, inspchar: "50" },
-    //{ sap: "COLORDIA", column: "secondary_coating_dia_top", topBottom: true, inspchar: "60" },
+    { sap: "COLORDIA", column: "secondary_coating_dia_top", topBottom: true, inspchar: "60" },
 ].map((entry) => ({
     ...entry,
     code: "A", // PLACEHOLDER

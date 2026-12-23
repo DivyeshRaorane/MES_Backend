@@ -550,7 +550,7 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
 
         // Step 1: Check if bobbin exists in coloring_entry
         const coloringResult = await client.query(
-            `SELECT bobbin_no, parent_bobbin_no, is_sample, current_color, colouring_id, machine_no
+            `SELECT bobbin_no, parent_bobbin_no, master_parent_bobbin_no, is_sample, current_color, colouring_id, machine_no
                FROM coloring_entry WHERE bobbin_no = $1 LIMIT 1`,
             [bobbin_no]
         );
@@ -559,12 +559,16 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
             // ===== Step 1R: Not colored — check if it is a REWOUND bobbin =====
 
             // R1: Get parent_bobbin_no from rewinding_entry
+            // Use the master (PT-origin) parent for QC copy; fall back to the
+            // immediate parent_bobbin_no when master is null / undefined / empty.
+            // The filter tests the coalesced value so a row with only a master
+            // (and a null parent_bobbin_no) is still picked up.
             const rewindingResult = await client.query(
-                `SELECT parent_bobbin_no
+                `SELECT COALESCE(NULLIF(TRIM(master_parent_bobbin_no), ''), parent_bobbin_no) AS parent_bobbin_no
                    FROM rewinding_entry
                   WHERE bobbin_no = $1
                     AND COALESCE(is_scrap, false) = false
-                    AND parent_bobbin_no IS NOT NULL
+                    AND COALESCE(NULLIF(TRIM(master_parent_bobbin_no), ''), parent_bobbin_no) IS NOT NULL
                   ORDER BY created_at DESC
                   LIMIT 1`,
                 [bobbin_no]
@@ -728,7 +732,11 @@ export const handleColoredBobbinQcS = async (bobbin_no) => {
 
         // ===== COLORED flow (unchanged) =====
         const coloringRecord = coloringResult.rows[0];
-        const parent_bobbin_no = coloringRecord.parent_bobbin_no;
+        // Use the master (PT-origin) parent for QC copy; fall back to the
+        // immediate parent_bobbin_no when master is null / undefined / empty.
+        const parent_bobbin_no = !isEmptyValue(coloringRecord.master_parent_bobbin_no)
+            ? String(coloringRecord.master_parent_bobbin_no).trim()
+            : coloringRecord.parent_bobbin_no;
 
         // Validate parent_bobbin_no exists
         if (!parent_bobbin_no) {
