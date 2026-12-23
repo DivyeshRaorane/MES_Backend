@@ -1,4 +1,5 @@
 import { createDrawTimelossEntryS, getDrawTimelossByKeyS } from "../../../services/draw_timeloss_entry/draw_timeloss_entry.service.js";
+import { drawShiftReportExistsS } from "../../../services/draw_shift_report/draw_shift_report.service.js";
 
 const VALID_FLOOR_TYPES = ["furnace", "ground"];
 
@@ -38,6 +39,15 @@ export const createDrawTimelossEntryC = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "rows must contain exactly 4 entries (one per draw tower).",
+            });
+        }
+
+        // A timeloss entry can only be made against an existing Draw Shift Report.
+        const reportExists = await drawShiftReportExistsS({ date, shft: shift.trim() });
+        if (!reportExists) {
+            return res.status(400).json({
+                success: false,
+                message: "No Draw Shift Report exists for this date & shift. Create the Shift Report first.",
             });
         }
 

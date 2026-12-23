@@ -35,6 +35,15 @@ export const createDrawShiftPlanS = async (payload) => {
     }
 };
 
+/* ── Does a plan exist for this date + shift? (used to gate the shift report) ── */
+export const drawShiftPlanExistsS = async ({ plan_date, shift }) => {
+    const { rows } = await pool.query(
+        `SELECT 1 FROM draw_shift_plan WHERE plan_date = $1 AND shift = $2 LIMIT 1`,
+        [plan_date, shift]
+    );
+    return rows.length > 0;
+};
+
 /* ── Fetch an existing shift plan by date + shift (header + all towers) ── */
 export const getDrawShiftPlanByDateShiftS = async ({ plan_date, shift }) => {
     const { rows } = await pool.query(

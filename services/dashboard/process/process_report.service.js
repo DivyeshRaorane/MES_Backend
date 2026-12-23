@@ -82,7 +82,7 @@ export const getProcessReportS = async ({ from, to, scope = "range" }) => {
   ]);
 
   const NUM_SPOOL = ["drawn_length", "start_len", "end_len", "preform_weight", "preform_km", "draw_flaw_len",
-    "pt_total_len", "pt_scrap_len", "qc_total_len", "qc_fail_len", "bobbins", "qc_bobbins",
+    "draw_scrap_len", "pt_total_len", "pt_scrap_len", "qc_total_len", "qc_fail_len", "bobbins", "qc_bobbins",
     "draw_yield", "pt_yield", "qc_yield"];
   const spools = sp.rows.map((r) => {
     const o = { ...r, draw_date: ymd(r.draw_date) };
@@ -90,7 +90,7 @@ export const getProcessReportS = async ({ from, to, scope = "range" }) => {
     return o;
   });
 
-  const NUM_BOBBIN = ["fiber_length", "pt_machine", "pt_length", "pt_start", "pt_end", "pos_start", "pos_end",
+  const NUM_BOBBIN = ["fiber_length", "scrap", "pt_machine", "pt_length", "pt_start", "pt_end", "pos_start", "pos_end",
     "drawn_line_speed", "draw_tension", "furnace_power", "furnace_argon", "furnace_he", "tube_he",
     "co2_flow", "n2_flow", "uv_air", "pt_strain", "preform_vendor_id"];
   const bobbins = bb.rows.map((r) => {
