@@ -53,11 +53,14 @@ export const upsertProcessReportSpecS = async (specs, updated_by = null) => {
     throw validationError("specs must be a non-empty array");
   }
 
-  const validColumns = new Set(await getQcColumns());
-
+  // The report now colours every selectable column, not only qc_entry parameters: draw-process
+  // parameters (draw_entry columns), the count/yield metrics, draw flaws (flaw:<type>) and REW/FAIL
+  // reasons (reason:<name>) all carry synthetic keys that are not qc_entry columns. The key list is
+  // owned by the admin panel, so here we accept any non-empty key that fits the column_name field.
   const cleaned = specs.map((s, i) => {
     const label = `specs[${i}]`;
-    if (!s || !validColumns.has(s.column_name)) {
+    const key = s && typeof s.column_name === "string" ? s.column_name.trim() : "";
+    if (!key || key.length > 100) {
       throw validationError(`${label}.column_name is invalid`);
     }
     const min_1 = toNumberOrNull(s.min_1, `${label}.min_1`);
@@ -76,7 +79,7 @@ export const upsertProcessReportSpecS = async (specs, updated_by = null) => {
     if (is_active && ordered.length === 0) {
       throw validationError(`${label}: an active parameter needs at least one threshold`);
     }
-    return { column_name: s.column_name, min_1, min_2, max_1, max_2, is_active };
+    return { column_name: key, min_1, min_2, max_1, max_2, is_active };
   });
 
   const client = await pool.connect();
