@@ -1,0 +1,365 @@
+import React, { useState } from 'react';
+import { 
+  Send, 
+  ChevronDown, 
+  Plus, 
+  Monitor,
+  Activity,
+  Box,
+  Settings,
+  Trash2,
+  ChevronRight,
+  Menu,
+  X,
+  ClipboardCheck,
+  LayoutDashboard,
+  BarChart3,
+  FileText,
+  TrendingUp,
+  AlertCircle,
+  ShieldCheck,
+  Zap,
+  CheckCircle2
+} from 'lucide-react';
+
+const App = () => {
+  const [currentPage, setCurrentPage] = useState('Home');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [drawMenuExpanded, setDrawMenuExpanded] = useState(true);
+  const [proofMenuExpanded, setProofMenuExpanded] = useState(false);
+  const [qualityMenuExpanded, setQualityMenuExpanded] = useState(false);
+
+  // --- Components ---
+
+  const DashboardChart = ({ title }) => (
+    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm h-64 flex flex-col">
+      <div className="flex justify-between items-center mb-4">
+        <h3 className="text-sm font-bold text-slate-700 uppercase tracking-tight">{title}</h3>
+        <TrendingUp size={14} className="text-green-500" />
+      </div>
+      <div className="flex-1 flex items-end gap-2 px-2 pb-2">
+        {[40, 70, 45, 90, 65, 80, 55].map((h, i) => (
+          <div key={i} className="flex-1 bg-blue-500 rounded-t-sm hover:bg-blue-600 transition-all cursor-pointer group relative" style={{ height: `${h}%` }}>
+            <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-800 text-white text-[10px] py-1 px-2 rounded opacity-0 group-hover:opacity-100 transition-opacity">
+              {h}km
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-between text-[10px] text-slate-400 mt-2 font-medium">
+        <span>MON</span><span>TUE</span><span>WED</span><span>THU</span><span>FRI</span><span>SAT</span><span>SUN</span>
+      </div>
+    </div>
+  );
+
+  const HomePage = () => (
+    <div className="p-6 space-y-6">
+      <header>
+        <h1 className="text-2xl font-bold text-slate-800">Operational Dashboard</h1>
+        <p className="text-slate-500 text-sm">Real-time production monitoring and KPIs</p>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        {[
+          { label: 'Total Drawn', val: '1,240 KM', color: 'text-blue-600', icon: <Activity size={18}/> },
+          { label: 'Avg Speed', val: '18.5 m/s', color: 'text-green-600', icon: <TrendingUp size={18}/> },
+          { label: 'Active Towers', val: '08 / 12', color: 'text-purple-600', icon: <Monitor size={18}/> },
+          { label: 'Draw Flaws', val: '12 Today', color: 'text-red-500', icon: <AlertCircle size={18}/> }
+        ].map((kpi, i) => (
+          <div key={i} className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold text-slate-400 uppercase">{kpi.label}</p>
+              <p className={`text-xl font-bold ${kpi.color}`}>{kpi.val}</p>
+            </div>
+            <div className="p-2 bg-slate-50 rounded-lg text-slate-400">{kpi.icon}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <DashboardChart title="Weekly Production Yield" />
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-64">
+          <h3 className="text-sm font-bold text-slate-700 uppercase mb-4">Recent Spools</h3>
+          <div className="overflow-auto flex-1 text-[11px]">
+            <table className="w-full text-left">
+              <thead className="text-slate-400 border-b">
+                <tr><th className="pb-2">SPOOL ID</th><th className="pb-2">LEN</th><th className="pb-2">STATUS</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {['SP-9021', 'SP-9022', 'SP-9023', 'SP-9024', 'SP-9025'].map((id, i) => (
+                  <tr key={i} className="hover:bg-slate-50 transition-colors">
+                    <td className="py-2 font-medium">{id}</td>
+                    <td className="py-2">25.4 KM</td>
+                    <td className="py-2"><span className="px-2 py-0.5 bg-green-100 text-green-700 rounded-full text-[9px] font-bold">COMPLETED</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const DrawManagementPage = () => (
+    <div className="p-8 space-y-8">
+      <header>
+        <h1 className="text-2xl font-bold text-slate-800">Draw Management</h1>
+        <p className="text-slate-500 text-sm">Access production entries, allocations, and analytical reports</p>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {[
+          { id: 'DrawEntry', title: 'Draw Spool Entry', desc: 'Record daily spool parameters, flaws, and consumption.', icon: <Monitor size={32}/>, color: 'blue' },
+          { id: 'DrawAcceptance', title: 'Acceptance & Allocation', desc: 'Manage preform allocation to towers and quality acceptance.', icon: <ClipboardCheck size={32}/>, color: 'emerald' },
+          { id: 'Reports', title: 'Draw Reports', desc: 'Generate and export comprehensive production & waste reports.', icon: <FileText size={32}/>, color: 'amber' }
+        ].map(item => (
+          <div 
+            key={item.id}
+            onClick={() => setCurrentPage(item.id)}
+            className="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all cursor-pointer flex flex-col items-center text-center"
+          >
+            <div className={`w-16 h-16 mb-4 rounded-2xl flex items-center justify-center transition-colors 
+              ${item.color === 'blue' ? 'bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white' : ''}
+              ${item.color === 'emerald' ? 'bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white' : ''}
+              ${item.color === 'amber' ? 'bg-amber-50 text-amber-600 group-hover:bg-amber-600 group-hover:text-white' : ''}
+            `}>
+              {item.icon}
+            </div>
+            <h3 className="text-lg font-bold text-slate-800 mb-2">{item.title}</h3>
+            <p className="text-sm text-slate-500 leading-relaxed">{item.desc}</p>
+            <div className="mt-6 flex items-center text-xs font-bold uppercase tracking-wider text-slate-400 group-hover:text-slate-800 transition-colors">
+              Open Module <ChevronRight size={14} className="ml-1" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  const ProofTestingPage = () => (
+    <div className="p-8 space-y-8">
+      <header>
+        <h1 className="text-2xl font-bold text-slate-800">Proof Testing</h1>
+        <p className="text-slate-500 text-sm">Fiber strength verification and screening process management</p>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {[
+          { id: 'ProofEntry', title: 'Proof Test Entry', desc: 'Record screening tension, line speed, and fiber breaks.', icon: <Zap size={32}/>, color: 'purple' },
+          { id: 'ProofAllocation', title: 'Fiber Allocation', desc: 'Allocate tested fibers to specific customer orders or downstream processes.', icon: <Box size={32}/>, color: 'indigo' },
+          { id: 'ProofReports', title: 'Reports', desc: 'Analyze screening results and strength distribution data.', icon: <FileText size={32}/>, color: 'rose' }
+        ].map(item => (
+          <div 
+            key={item.id}
+            onClick={() => setCurrentPage(item.id)}
+            className="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all cursor-pointer flex flex-col items-center text-center"
+          >
+            <div className={`w-16 h-16 mb-4 rounded-2xl flex items-center justify-center transition-colors 
+              ${item.color === 'purple' ? 'bg-purple-50 text-purple-600 group-hover:bg-purple-600 group-hover:text-white' : ''}
+              ${item.color === 'indigo' ? 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white' : ''}
+              ${item.color === 'rose' ? 'bg-rose-50 text-rose-600 group-hover:bg-rose-600 group-hover:text-white' : ''}
+            `}>
+              {item.icon}
+            </div>
+            <h3 className="text-lg font-bold text-slate-800 mb-2">{item.title}</h3>
+            <p className="text-sm text-slate-500 leading-relaxed">{item.desc}</p>
+            <div className="mt-6 flex items-center text-xs font-bold uppercase tracking-wider text-slate-400 group-hover:text-slate-800 transition-colors">
+              Open Module <ChevronRight size={14} className="ml-1" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  const QualityManagementPage = () => (
+    <div className="p-8 space-y-8">
+      <header>
+        <h1 className="text-2xl font-bold text-slate-800">Quality Control</h1>
+        <p className="text-slate-500 text-sm">Standard compliance and final product verification</p>
+      </header>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {[
+          { id: 'QualityEntry', title: 'Quality Entry', desc: 'Log final fiber characteristics and geometry measurements.', icon: <ClipboardCheck size={32}/>, color: 'blue' },
+          { id: 'QualityReports', title: 'Quality Report', desc: 'View pass/fail trends and detailed attribute analysis.', icon: <BarChart3 size={32}/>, color: 'emerald' },
+        ].map(item => (
+          <div 
+            key={item.id}
+            onClick={() => setCurrentPage(item.id)}
+            className="group bg-white p-6 rounded-2xl border border-slate-200 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all cursor-pointer flex flex-col items-center text-center"
+          >
+            <div className={`w-16 h-16 mb-4 rounded-2xl flex items-center justify-center transition-colors 
+              ${item.color === 'blue' ? 'bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white' : ''}
+              ${item.color === 'emerald' ? 'bg-emerald-50 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white' : ''}
+            `}>
+              {item.icon}
+            </div>
+            <h3 className="text-lg font-bold text-slate-800 mb-2">{item.title}</h3>
+            <p className="text-sm text-slate-500 leading-relaxed">{item.desc}</p>
+            <div className="mt-6 flex items-center text-xs font-bold uppercase tracking-wider text-slate-400 group-hover:text-slate-800 transition-colors">
+              Open Module <ChevronRight size={14} className="ml-1" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-screen bg-[#f4f7f9] overflow-hidden">
+      {/* --- Sidebar --- */}
+      <aside className={`bg-slate-900 text-slate-300 transition-all duration-300 flex flex-col shadow-2xl z-[60] ${sidebarOpen ? 'w-64' : 'w-20'}`}>
+        <div className="p-4 border-b border-slate-800 flex items-center justify-between h-16">
+          <div className={`flex items-center gap-3 overflow-hidden transition-all ${sidebarOpen ? 'opacity-100' : 'opacity-0 w-0'}`}>
+            <div className="bg-blue-600 p-1.5 rounded-lg text-white"><Activity size={20} /></div>
+            <span className="font-bold text-white whitespace-nowrap">MES PORTAL</span>
+          </div>
+          <button onClick={() => setSidebarOpen(!sidebarOpen)} className="p-1.5 rounded-md hover:bg-slate-800 text-slate-400">
+            {sidebarOpen ? <X size={20} /> : <Menu size={20} />}
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
+          <NavItem icon={<LayoutDashboard size={20}/>} label="Dashboard" active={currentPage === 'Home'} collapsed={!sidebarOpen} onClick={() => setCurrentPage('Home')} />
+          
+          {/* Draw Management */}
+          <div className="pt-2">
+            <div 
+              onClick={() => {
+                if(!sidebarOpen) {
+                  setSidebarOpen(true);
+                  setCurrentPage('DrawManagement');
+                } else {
+                  setDrawMenuExpanded(!drawMenuExpanded);
+                  setCurrentPage('DrawManagement');
+                }
+              }}
+              className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition-all ${currentPage.includes('Draw') || currentPage === 'Reports' ? 'bg-slate-800 text-white' : 'hover:bg-slate-800 text-slate-400'} ${!sidebarOpen ? 'justify-center' : ''}`}
+            >
+              <div className="flex items-center gap-3">
+                <Box size={20} className={currentPage.includes('Draw') ? 'text-blue-400' : ''} />
+                {sidebarOpen && <span className="text-sm font-medium">Draw Management</span>}
+              </div>
+              {sidebarOpen && <ChevronDown size={14} className={`transition-transform ${drawMenuExpanded ? '' : '-rotate-90'}`} />}
+            </div>
+
+            {(drawMenuExpanded && sidebarOpen) && (
+              <div className="ml-9 mt-1 space-y-1 border-l border-slate-700">
+                <SubNavItem label="Acceptance / Allocation" active={currentPage === 'DrawAcceptance'} onClick={() => setCurrentPage('DrawAcceptance')} />
+                <SubNavItem label="Draw Spool Entry" active={currentPage === 'DrawEntry'} onClick={() => setCurrentPage('DrawEntry')} />
+                <SubNavItem label="Reports" active={currentPage === 'Reports'} onClick={() => setCurrentPage('Reports')} />
+              </div>
+            )}
+          </div>
+
+          {/* Proof Testing */}
+          <div className="pt-1">
+            <div 
+              onClick={() => {
+                if(!sidebarOpen) {
+                  setSidebarOpen(true);
+                  setCurrentPage('ProofTesting');
+                } else {
+                  setProofMenuExpanded(!proofMenuExpanded);
+                  setCurrentPage('ProofTesting');
+                }
+              }}
+              className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition-all ${currentPage.includes('Proof') ? 'bg-slate-800 text-white' : 'hover:bg-slate-800 text-slate-400'} ${!sidebarOpen ? 'justify-center' : ''}`}
+            >
+              <div className="flex items-center gap-3">
+                <ShieldCheck size={20} className={currentPage.includes('Proof') ? 'text-purple-400' : ''} />
+                {sidebarOpen && <span className="text-sm font-medium">Proof Testing</span>}
+              </div>
+              {sidebarOpen && <ChevronDown size={14} className={`transition-transform ${proofMenuExpanded ? '' : '-rotate-90'}`} />}
+            </div>
+
+            {(proofMenuExpanded && sidebarOpen) && (
+              <div className="ml-9 mt-1 space-y-1 border-l border-slate-700">
+                <SubNavItem label="Proof Test Entry" active={currentPage === 'ProofEntry'} onClick={() => setCurrentPage('ProofEntry')} />
+                <SubNavItem label="Fiber Allocation" active={currentPage === 'ProofAllocation'} onClick={() => setCurrentPage('ProofAllocation')} />
+                <SubNavItem label="Reports" active={currentPage === 'ProofReports'} onClick={() => setCurrentPage('ProofReports')} />
+              </div>
+            )}
+          </div>
+
+          {/* Quality Parent Menu */}
+          <div className="pt-1">
+            <div 
+              onClick={() => {
+                if(!sidebarOpen) {
+                  setSidebarOpen(true);
+                  setCurrentPage('QualityManagement');
+                } else {
+                  setQualityMenuExpanded(!qualityMenuExpanded);
+                  setCurrentPage('QualityManagement');
+                }
+              }}
+              className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition-all ${currentPage.includes('Quality') ? 'bg-slate-800 text-white' : 'hover:bg-slate-800 text-slate-400'} ${!sidebarOpen ? 'justify-center' : ''}`}
+            >
+              <div className="flex items-center gap-3">
+                <CheckCircle2 size={20} className={currentPage.includes('Quality') ? 'text-emerald-400' : ''} />
+                {sidebarOpen && <span className="text-sm font-medium">Quality</span>}
+              </div>
+              {sidebarOpen && <ChevronDown size={14} className={`transition-transform ${qualityMenuExpanded ? '' : '-rotate-90'}`} />}
+            </div>
+
+            {(qualityMenuExpanded && sidebarOpen) && (
+              <div className="ml-9 mt-1 space-y-1 border-l border-slate-700">
+                <SubNavItem label="Quality Entry" active={currentPage === 'QualityEntry'} onClick={() => setCurrentPage('QualityEntry')} />
+                <SubNavItem label="Quality Report" active={currentPage === 'QualityReports'} onClick={() => setCurrentPage('QualityReports')} />
+              </div>
+            )}
+          </div>
+
+          <NavItem icon={<Settings size={20}/>} label="Setting" collapsed={!sidebarOpen} onClick={() => setCurrentPage('Settings')} active={currentPage === 'Settings'} />
+        </nav>
+
+        <div className="p-4 border-t border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-full bg-blue-500 flex items-center justify-center text-white text-xs font-bold">OP</div>
+            {sidebarOpen && <div className="flex-1 min-w-0"><p className="text-xs font-bold text-white">OP-4012</p><p className="text-[10px] text-slate-500">Draw Operator</p></div>}
+          </div>
+        </div>
+      </aside>
+
+      {/* --- Content Area --- */}
+      <main className="flex-1 overflow-y-auto bg-slate-50">
+        {currentPage === 'Home' && <HomePage />}
+        {currentPage === 'DrawManagement' && <DrawManagementPage />}
+        {currentPage === 'ProofTesting' && <ProofTestingPage />}
+        {currentPage === 'QualityManagement' && <QualityManagementPage />}
+        
+        {/* All specific modules now route to the placeholder */}
+        {(['DrawEntry', 'DrawAcceptance', 'Reports', 'ProofEntry', 'ProofAllocation', 'ProofReports', 'QualityEntry', 'QualityReports', 'Settings'].includes(currentPage)) && (
+          <div className="p-12 flex flex-col items-center justify-center h-full text-slate-400">
+            <div className="p-6 bg-white rounded-full border mb-4 shadow-sm">
+                <Settings className="animate-spin-slow" size={48}/>
+            </div>
+            <h2 className="text-xl font-bold text-slate-800">Module Under Development</h2>
+            <p>The {currentPage.replace(/([A-Z])/g, ' $1').trim()} module is being integrated as a standalone component.</p>
+            <button onClick={() => setCurrentPage('Home')} className="mt-6 text-blue-600 font-bold underline">Back to Dashboard</button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
+
+// Sub-components
+const NavItem = ({ icon, label, active, collapsed, onClick }) => (
+  <div onClick={onClick} className={`flex items-center gap-3 p-2 rounded-lg cursor-pointer transition-all ${active ? 'bg-blue-600 text-white shadow-lg' : 'hover:bg-slate-800 text-slate-400'} ${collapsed ? 'justify-center' : ''}`}>
+    {icon}
+    {!collapsed && <span className="text-sm font-medium">{label}</span>}
+  </div>
+);
+
+const SubNavItem = ({ label, active, onClick }) => (
+  <div onClick={onClick} className={`py-2 px-4 text-[11px] cursor-pointer transition-colors relative ${active ? 'text-blue-400 font-bold' : 'text-slate-500 hover:text-slate-300'}`}>
+    {active && <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-3 bg-blue-400 rounded-r-full" />}
+    {label}
+  </div>
+);
+
+export default App;

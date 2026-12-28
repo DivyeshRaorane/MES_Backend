@@ -1,0 +1,288 @@
+import React, { useState } from 'react';
+import { 
+  Home, 
+  RotateCcw, 
+  Plus, 
+  Trash2, 
+  CheckCircle,
+  ChevronDown
+} from 'lucide-react';
+
+/**
+ * Reusable Form Field for Industrial UI
+ */
+const FormField = ({ label, type = "text", placeholder = "", value, onChange, options = [], className = "" }) => {
+  const handleChange = onChange || (() => {});
+  return (
+    <div className={`flex items-center gap-2 ${className}`}>
+      <label className="text-[11px] font-bold text-slate-600 uppercase tracking-tight w-32 shrink-0">{label}</label>
+      {type === "select" ? (
+        <div className="relative flex-1">
+          <select 
+            className="w-full text-xs border border-slate-300 rounded px-2 py-1.5 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none bg-white appearance-none cursor-pointer"
+            value={value || ""}
+            onChange={handleChange}
+          >
+            <option value="">Select</option>
+            {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          </select>
+          <div className="absolute inset-y-0 right-0 flex items-center pr-2 pointer-events-none text-slate-400">
+            <ChevronDown size={12} />
+          </div>
+        </div>
+      ) : type === "textarea" ? (
+        <textarea
+          className="flex-1 text-xs border border-slate-300 rounded px-2 py-1.5 focus:border-blue-500 outline-none min-h-[40px] resize-y"
+          placeholder={placeholder}
+          value={value || ""}
+          onChange={handleChange}
+        />
+      ) : (
+        <input 
+          type={type}
+          placeholder={placeholder}
+          className="flex-1 text-xs border border-slate-300 rounded px-2 py-1.5 focus:border-blue-500 outline-none bg-white placeholder:text-slate-300"
+          value={value || ""}
+          onChange={handleChange}
+        />
+      )}
+    </div>
+  );
+};
+
+export const RewindColouringEntry = () => {
+  const [activeTab, setActiveTab] = useState('Rewinding');
+  const [rows, setRows] = useState([{ id: Date.now(), outputLength: '', fiberId: '', barcode: '' }]);
+  
+  // Form State
+  const [formData, setFormData] = useState({
+    machineNumber: '',
+    barcode: '',
+    ptFiberId: '',
+    sapLength: '',
+    opticalLength: '',
+    finalLength: '',
+    scrapLength: '',
+    identifier: '',
+    operator: '',
+    shiftIncharge: '',
+    materialCode: '',
+    rewindingOrder: '',
+    scrapReason: '',
+    rewindingReason: '',
+    remark: '',
+    // Colouring specific
+    colorToDone: '',
+    actualColor: '',
+    colorQty: '',
+    nitrogen: '',
+    colorInkBatch: '',
+    productName: '',
+    coloringOrder: '',
+    coloringType: '',
+    shift: '',
+    nitrogenBatch: '',
+    bottleBatch: '',
+    isBreak: 'NO',
+    // ZTPMD specific
+    date: '2024-05-31',
+    speed: '200',
+    lengthZ: '220'
+  });
+
+  const handleInputChange = (field) => (e) => {
+    setFormData(prev => ({ ...prev, [field]: e.target.value }));
+  };
+
+  const addRow = () => {
+    setRows([...rows, { id: Date.now(), outputLength: '', fiberId: '', barcode: '' }]);
+  };
+
+  const removeRow = () => {
+    if (rows.length > 1) {
+      setRows(rows.slice(0, -1));
+    }
+  };
+
+  const tabs = ['Rewinding', 'Colouring', 'ZTPMD'];
+
+  return (
+    <div className="bg-[#f8fafc] min-h-screen flex flex-col font-sans text-slate-800">
+      {/* Header */}
+      <div className="bg-white border-b border-slate-200 px-6 py-2 flex justify-between items-center sticky top-0 z-20 shadow-sm">
+        <h1 className="text-lg font-black text-[#0c4a6e] tracking-tight uppercase">REW/COLOURING ENTRY</h1>
+        <div className="flex gap-2">
+          <button className="flex items-center gap-2 px-4 py-1.5 bg-slate-700 text-white text-xs font-bold rounded hover:bg-slate-800 transition-all">
+            <RotateCcw size={14} /> Reset
+          </button>
+          <button className="flex items-center gap-2 px-4 py-1.5 bg-rose-600 text-white text-xs font-bold rounded hover:bg-rose-700 transition-all">
+            <Home size={14} /> Home
+          </button>
+        </div>
+      </div>
+
+      <div className="p-4 space-y-4 max-w-[1600px] mx-auto w-full">
+        {/* Tab Navigation */}
+        <div className="flex gap-1 bg-slate-200 p-1 rounded-lg w-fit">
+          {tabs.map(tab => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`px-6 py-1.5 text-xs font-bold rounded-md transition-all ${
+                activeTab === tab 
+                ? 'bg-[#0077b6] text-white shadow-md' 
+                : 'text-slate-600 hover:bg-slate-300'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        {/* Main Entry Form Card */}
+        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+          {activeTab === 'Rewinding' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-8 gap-y-3">
+              <FormField label="Machine Number" type="select" options={['R-01', 'R-02']} value={formData.machineNumber} onChange={handleInputChange('machineNumber')} />
+              <FormField label="Barcode" value={formData.barcode} onChange={handleInputChange('barcode')} />
+              <FormField label="PT Fiber Id" value={formData.ptFiberId} onChange={handleInputChange('ptFiberId')} />
+              <FormField label="SAP Length(m)" value={formData.sapLength} onChange={handleInputChange('sapLength')} />
+              <FormField label="Optical Length" value={formData.opticalLength} onChange={handleInputChange('opticalLength')} />
+              <FormField label="Final Length" value={formData.finalLength} onChange={handleInputChange('finalLength')} />
+              <FormField label="Scrap Length(m)" value={formData.scrapLength} onChange={handleInputChange('scrapLength')} />
+              <FormField label="Identifier" value={formData.identifier} onChange={handleInputChange('identifier')} />
+              <FormField label="Operator" type="select" options={['OP-01', 'OP-02']} value={formData.operator} onChange={handleInputChange('operator')} />
+              <FormField label="Shift Incharge" type="select" options={['IC-01', 'IC-02']} value={formData.shiftIncharge} onChange={handleInputChange('shiftIncharge')} />
+              <FormField label="Material Code" value={formData.materialCode} onChange={handleInputChange('materialCode')} />
+              <FormField label="Rewinding Order" value={formData.rewindingOrder} onChange={handleInputChange('rewindingOrder')} />
+              <FormField label="Scrap Reason" type="select" options={['Twist', 'Damage']} value={formData.scrapReason} onChange={handleInputChange('scrapReason')} />
+              <FormField label="Rewinding Reason" value={formData.rewindingReason} onChange={handleInputChange('rewindingReason')} />
+              <FormField label="Step/Cutting Remark" value={formData.remark} onChange={handleInputChange('remark')} />
+              <div className="col-span-full mt-2">
+                <FormField label="Remark" type="textarea" value={formData.remark} onChange={handleInputChange('remark')} className="w-full" />
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'Colouring' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-8 gap-y-3">
+              <FormField label="Machine Number" type="select" value={formData.machineNumber} onChange={handleInputChange('machineNumber')} />
+              <FormField label="Barcode" value={formData.barcode} onChange={handleInputChange('barcode')} />
+              <FormField label="Coloring Planning ID" value={formData.coloringOrder} onChange={handleInputChange('coloringOrder')} />
+              <FormField label="PT Fiber Id" value={formData.ptFiberId} onChange={handleInputChange('ptFiberId')} />
+              <FormField label="Color To Be Done" value={formData.colorToDone} onChange={handleInputChange('colorToDone')} />
+              <FormField label="Scrap Reason" type="select" value={formData.scrapReason} onChange={handleInputChange('scrapReason')} />
+              <FormField label="Actual Color" type="select" options={['Blue', 'Orange', 'Green']} value={formData.actualColor} onChange={handleInputChange('actualColor')} />
+              <FormField label="Scrap Length(m)" value={formData.scrapLength} onChange={handleInputChange('scrapLength')} />
+              <FormField label="SAP Length(m)" value={formData.sapLength} onChange={handleInputChange('sapLength')} />
+              <FormField label="Color Qty" value={formData.colorQty} onChange={handleInputChange('colorQty')} />
+              <FormField label="Nitrogen" value={formData.nitrogen} onChange={handleInputChange('nitrogen')} />
+              <FormField label="Optical Length(m)" value={formData.opticalLength} onChange={handleInputChange('opticalLength')} />
+              <FormField label="Identifier" value={formData.identifier} onChange={handleInputChange('identifier')} />
+              <FormField label="Color Ink Batch" value={formData.colorInkBatch} onChange={handleInputChange('colorInkBatch')} />
+              <FormField label="Product Name" value={formData.productName} onChange={handleInputChange('productName')} />
+              <FormField label="Material Code" value={formData.materialCode} onChange={handleInputChange('materialCode')} />
+              <FormField label="Coloring Order" value={formData.coloringOrder} onChange={handleInputChange('coloringOrder')} />
+              <FormField label="Coloring Type" value={formData.coloringType} onChange={handleInputChange('coloringType')} />
+              <FormField label="Shift" type="select" options={['Shift A', 'Shift B']} value={formData.shift} onChange={handleInputChange('shift')} />
+              <FormField label="Nitrogen Batch" type="select" value={formData.nitrogenBatch} onChange={handleInputChange('nitrogenBatch')} />
+              <FormField label="Bottle Batch" value={formData.bottleBatch} onChange={handleInputChange('bottleBatch')} />
+              <FormField label="Operator" type="select" value={formData.operator} onChange={handleInputChange('operator')} />
+              <FormField label="Shift Incharge" type="select" value={formData.shiftIncharge} onChange={handleInputChange('shiftIncharge')} />
+              <FormField label="Is Break" type="select" options={['YES', 'NO']} value={formData.isBreak} onChange={handleInputChange('isBreak')} />
+              <div className="col-span-full mt-2">
+                <FormField label="Col Remark" type="textarea" value={formData.remark} onChange={handleInputChange('remark')} className="w-full" />
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'ZTPMD' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-x-8 gap-y-4">
+              <FormField label="Machine Number" type="select" options={['ZT01', 'ZT02']} value={formData.machineNumber} onChange={handleInputChange('machineNumber')} />
+              <FormField label="Shift ID" type="select" value={formData.shift} onChange={handleInputChange('shift')} />
+              <FormField label="Operator" type="select" value={formData.operator} onChange={handleInputChange('operator')} />
+              <FormField label="Shift Incharge" type="select" value={formData.shiftIncharge} onChange={handleInputChange('shiftIncharge')} />
+              <FormField label="Date" type="date" value={formData.date} onChange={handleInputChange('date')} />
+              <FormField label="Barcode" value={formData.barcode} onChange={handleInputChange('barcode')} />
+              <FormField label="PT Fiber Id" value={formData.ptFiberId} onChange={handleInputChange('ptFiberId')} />
+              <FormField label="Is Break" type="select" options={['Yes', 'No']} value={formData.isBreak} onChange={handleInputChange('isBreak')} />
+              <FormField label="Length(m)" value={formData.lengthZ} onChange={handleInputChange('lengthZ')} />
+              <FormField label="Speed(m/min)" value={formData.speed} onChange={handleInputChange('speed')} />
+              <FormField label="Remark" value={formData.remark} onChange={handleInputChange('remark')} />
+            </div>
+          )}
+        </div>
+
+        {/* Dynamic Table Section (Not for ZTPMD as per screens) */}
+        {activeTab !== 'ZTPMD' && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
+            <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 flex justify-between items-center">
+              <div className="flex gap-2">
+                <button 
+                  onClick={removeRow}
+                  className="px-4 py-1.5 bg-rose-500 text-white text-[10px] font-bold rounded uppercase hover:bg-rose-600 transition flex items-center gap-2 shadow-sm"
+                >
+                  <Trash2 size={12} /> Remove Row
+                </button>
+                <button 
+                  onClick={addRow}
+                  className="px-4 py-1.5 bg-slate-800 text-white text-[10px] font-bold rounded uppercase hover:bg-slate-900 transition flex items-center gap-2 shadow-sm"
+                >
+                  <Plus size={12} /> Add Row
+                </button>
+              </div>
+            </div>
+            
+            <div className="overflow-x-auto min-h-[200px]">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-100 text-[10px] text-slate-500 uppercase font-black border-b border-slate-200">
+                  <tr>
+                    <th className="px-5 py-3 w-20">Select</th>
+                    <th className="px-5 py-3">Output Length</th>
+                    <th className="px-5 py-3">{activeTab === 'Rewinding' ? 'Rewind Fiber ID' : 'Colouring Fiber ID'}</th>
+                    <th className="px-5 py-3">Barcode</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rows.map((row, index) => (
+                    <tr key={row.id} className="hover:bg-blue-50/30 transition-colors">
+                      <td className="px-5 py-2">
+                        <input type="checkbox" className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                      </td>
+                      <td className="px-5 py-2">
+                        <input type="text" className="w-full text-xs border border-slate-200 rounded px-2 py-1 focus:border-blue-500 outline-none" placeholder="Enter length" />
+                      </td>
+                      <td className="px-5 py-2">
+                        <input type="text" className="w-full text-xs border border-slate-200 rounded px-2 py-1 focus:border-blue-500 outline-none" placeholder="Enter ID" />
+                      </td>
+                      <td className="px-5 py-2">
+                        <input type="text" className="w-full text-xs border border-slate-200 rounded px-2 py-1 focus:border-blue-500 outline-none" placeholder="Enter barcode" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-4 border-t border-slate-100 flex justify-end">
+              <button className="flex items-center gap-2 px-8 py-2 bg-emerald-600 text-white text-xs font-black uppercase tracking-widest rounded-lg hover:bg-emerald-700 transition shadow-lg shadow-emerald-100">
+                <CheckCircle size={16} /> Submit
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ZTPMD Submit Button */}
+        {activeTab === 'ZTPMD' && (
+          <div className="flex justify-end pt-4">
+             <button className="flex items-center gap-2 px-10 py-2.5 bg-emerald-600 text-white text-xs font-black uppercase tracking-widest rounded-lg hover:bg-emerald-700 transition shadow-xl shadow-emerald-100">
+                <CheckCircle size={16} /> Submit
+              </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default RewindColouringEntry;

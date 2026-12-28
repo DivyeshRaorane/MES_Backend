@@ -40,6 +40,8 @@ import { logSapCall } from "../sap_log.service.js";
  * "_top" column referenced below, the value falls back to the matching
  * "_bottom" column when "_top" is null/blank (mirrors the top/bottom borrowing
  * rule already used in qc_grade.service.js).
+ *
+ * Exception: OPTLEN reads bobbin_entries.fiber_length (not qc_entry_temp).
  */
 
 /* ══════════════════════════════════════════════════════════
@@ -99,7 +101,7 @@ const meanValue = (v) => (isBlank(v) ? "" : String(v));
  * those have not been supplied yet — see the module doc comment above.
  */
 const NATURAL_CHAR_MAP = [
-    { sap: "OPTLEN", column: "optical_length", topBottom: false, inspchar: "0010" },
+    { sap: "OPTLEN", column: "fiber_length", topBottom: false, inspchar: "0010" }, // from bobbin_entries
     { sap: "ATN1310", column: "avg_lsa_atn_1310", topBottom: false, inspchar: "0020" },
     { sap: "ATN1550", column: "avg_lsa_atn_1550", topBottom: false, inspchar: "0030" },
     { sap: "SPEC1285_1330", column: "spec_1285_1330", topBottom: false, inspchar: "0040" },
@@ -142,7 +144,7 @@ const NATURAL_CHAR_MAP = [
  * supplied yet.
  */
 const COLORED_CHAR_MAP = [
-    { sap: "OPTLEN", column: "optical_length", topBottom: false, inspchar: "10" },
+    { sap: "OPTLEN", column: "fiber_length", topBottom: false, inspchar: "10" }, // from bobbin_entries
     { sap: "ATN1310", column: "avg_lsa_atn_1310", topBottom: false, inspchar: "20" },
     { sap: "ATN1550", column: "avg_lsa_atn_1550", topBottom: false, inspchar: "30" },
     { sap: "ATN1383", column: "avg_lsa_atn_1383", topBottom: false, inspchar: "40" },
@@ -162,11 +164,11 @@ const COLORED_CHAR_MAP = [
  *   - null / blank / bobbin not found                -> null (caller should skip)
  *
  * @param {string} bobbinNo
- * @returns {Promise<{ fiberColor: string|null, charMap: object[] } | null>}
+ * @returns {Promise<{ fiberColor: string|null, charMap: object[], bobbinRow: object } | null>}
  */
 const resolveCharMap = async (bobbinNo) => {
     const result = await pool.query(
-        `SELECT fiber_color FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
+        `SELECT * FROM bobbin_entries WHERE bobbin_no = $1 LIMIT 1`,
         [bobbinNo]
     );
 
@@ -178,7 +180,7 @@ const resolveCharMap = async (bobbinNo) => {
     const normalized = String(fiberColor).trim().toUpperCase();
     const charMap = normalized === "NATURAL" ? NATURAL_CHAR_MAP : COLORED_CHAR_MAP;
 
-    return { fiberColor, charMap };
+    return { fiberColor, charMap, bobbinRow: result.rows[0] };
 };
 
 /* ══════════════════════════════════════════════════════════
@@ -286,7 +288,7 @@ export const postInspectionResultRecord = async ({ bobbinNo, inspectionLot }) =>
         return { posted: false, reason: `bobbin "${bobbinNo}" not found or fiber_color not set` };
     }
 
-    const { fiberColor, charMap } = resolved;
+    const { fiberColor, charMap, bobbinRow } = resolved;
     if (charMap.length === 0) {
         return {
             posted: false,
@@ -303,7 +305,11 @@ export const postInspectionResultRecord = async ({ bobbinNo, inspectionLot }) =>
     }
 
     const qcRow = qcResult.rows[0];
-    const payload = buildResultRecordPayload(inspectionLot, qcRow, charMap);
+    // Only fiber_length comes from bobbin_entries; every other characteristic
+    // column is read from qc_entry_temp. qc_entry_temp wins on any name clash,
+    // and fiber_length is forced from the bobbin_entries row.
+    const sourceRow = { ...bobbinRow, ...qcRow, fiber_length: bobbinRow.fiber_length };
+    const payload = buildResultRecordPayload(inspectionLot, sourceRow, charMap);
     const url = RESULT_RECORD_URL();
     const endpoint = process.env.SAP_INSPECTION_RESULT_RECORD_ENDPOINT || "Inspection-Result-Record";
 
