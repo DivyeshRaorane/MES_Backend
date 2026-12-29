@@ -95,6 +95,109 @@ export const createDrawShiftReportS = async (payload) => {
     }
 };
 
+/* ── Update an existing Draw Shift Report (same key: date + shft).
+     Strategy: delete the existing preform children + parent rows for this key,
+     then re-insert (drawn/efficiency recomputed server-side, as on create).
+     Returns { found: false } when nothing matched. ── */
+export const updateDrawShiftReportS = async (payload) => {
+    const client = await pool.connect();
+
+    try {
+        await client.query("BEGIN");
+
+        const {
+            date, shft, gr_f_opr, die, furnace_opr, sic, maint,
+            towers, logged_in_user,
+        } = payload;
+
+        // Remove children first (FK on report_dt_id), then the parent rows.
+        await client.query(
+            `DELETE FROM draw_shift_report_preform
+             WHERE report_dt_id IN (
+                 SELECT id FROM draw_shift_report WHERE report_date = $1 AND shft = $2
+             )`,
+            [date, shft]
+        );
+        const delParent = await client.query(
+            `DELETE FROM draw_shift_report WHERE report_date = $1 AND shft = $2`,
+            [date, shft]
+        );
+        if (delParent.rowCount === 0) {
+            await client.query("ROLLBACK");
+            return { success: false, found: false, message: "No existing shift report found for this date & shift." };
+        }
+
+        const reportIds = [];
+
+        for (const tower of towers) {
+            const speed = num(tower.speed);
+            const preforms = Array.isArray(tower.preforms) ? tower.preforms : [];
+
+            const plan = r3(num(tower.plan));
+            const drawn_length = r3(preforms.reduce((sum, p) => sum + num(p.act_length), 0));
+            const efficiency = r2(plan > 0 ? (drawn_length / plan) * 100 : 0);
+
+            const parentRes = await client.query(
+                `INSERT INTO draw_shift_report (
+                    report_date, shft, gr_f_opr, die, furnace_opr, sic, maint,
+                    dt, speed, plan, drawn_length, efficiency,
+                    logged_in_user, created_at
+                ) VALUES (
+                    $1,$2,$3,$4,$5,$6,$7,
+                    $8,$9,$10,$11,$12,
+                    $13, now()
+                ) RETURNING id`,
+                [
+                    date, shft, gr_f_opr ?? null, die ?? null, furnace_opr ?? null, sic ?? null, maint ?? null,
+                    num(tower.dt), speed, plan, drawn_length, efficiency,
+                    logged_in_user,
+                ]
+            );
+
+            const reportDtId = parentRes.rows[0].id;
+            reportIds.push(reportDtId);
+
+            for (const p of preforms) {
+                await client.query(
+                    `INSERT INTO draw_shift_report_preform (
+                        report_dt_id, preform_id, spool_id, act_length,
+                        c_o, f_c, d_c, furnace_e_seq, breaks, activities, created_at
+                    ) VALUES (
+                        $1,$2,$3,$4,
+                        $5,$6,$7,$8,$9,$10, now()
+                    )`,
+                    [
+                        reportDtId,
+                        p.preform_id ?? null,
+                        p.spool_id ?? null,
+                        num(p.act_length),
+                        num(p.c_o),
+                        num(p.f_c),
+                        num(p.d_c),
+                        p.furnace_e_seq ?? null,
+                        num(p.breaks),
+                        p.activities ?? null,
+                    ]
+                );
+            }
+        }
+
+        await client.query("COMMIT");
+
+        return {
+            success: true,
+            found: true,
+            message: `Draw shift report updated for ${reportIds.length} towers.`,
+            report_ids: reportIds,
+        };
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+    } finally {
+        client.release();
+    }
+};
+
 /* ── Does a report exist for this date + shift? (used to gate the timeloss entry) ── */
 export const drawShiftReportExistsS = async ({ date, shft }) => {
     const { rows } = await pool.query(
