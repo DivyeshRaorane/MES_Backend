@@ -1,4 +1,5 @@
 import pool from "../../db/postgres.js";
+import { checkLengthMismatch } from "../../utils/lengthCheck.js";
 
 /* Floor a length DOWN to the nearest multiple of `step` (e.g. 2.1 / 4.2).
    The +1e-9 epsilon guards the exact-multiple case against float error.
@@ -81,7 +82,20 @@ export const getDispatchScanS = async (bobbin_no) => {
         };
     }
 
-    // Step 4 — build response
+    // Step 4 — length mismatch (optical vs PT length), same rule as qc_grade.
+    // Missing length is treated as a mismatch too (cannot verify → block).
+    const lengthMismatch = checkLengthMismatch(row.fiber_length, row.optical_length);
+    if (lengthMismatch) {
+        return {
+            success: false,
+            status: 400,
+            length_mismatch: true,
+            message: lengthMismatch.message,
+            length_check: lengthMismatch,
+        };
+    }
+
+    // Step 5 — build response
     const data = {
         // From bobbin_entries
         bobbin_no: row.bobbin_no,
@@ -122,45 +136,52 @@ export const getDispatchScanS = async (bobbin_no) => {
 };
 
 /* ──────────────────────────────────────────────────────────────
-   Dispatch Scan — shared DRAFT list (table: dispatch_scan_draft)
+   Dispatch Scan — PER-USER DRAFT list (table: dispatch_scan_draft)
 
-   Global list (not per-user): every bobbin scanned is saved here so
-   the screen can be rehydrated after navigation / refresh, and anyone
-   with access to the screen sees the same list in scan sequence.
-   Requires db/sql/dispatch_scan_draft.sql to be applied.
+   Each operator keeps their OWN scanned list, scoped by scanned_by
+   (their emp_id from the auth token): every bobbin scanned is saved
+   here so the screen can be rehydrated after navigation / refresh,
+   and each user only sees the bobbins they scanned, in scan sequence.
+   This screen is view-only (no dispatch), so the same bobbin may
+   appear in more than one operator's list.
+   Requires db/sql/dispatch_scan_draft.sql (and the
+   alter_dispatch_scan_draft_add_scanned_by.sql migration) to be applied.
    ────────────────────────────────────────────────────────────── */
 
-// Insert a bobbin into the draft list. Re-scanning an existing bobbin
-// is a harmless no-op thanks to ON CONFLICT DO NOTHING.
-export const saveDispatchScanDraftS = async (bobbin_no) => {
+// Insert a bobbin into the caller's draft list. Re-scanning a bobbin the
+// same user already has is a harmless no-op (ON CONFLICT DO NOTHING).
+export const saveDispatchScanDraftS = async (bobbin_no, scanned_by) => {
     await pool.query(
-        `INSERT INTO dispatch_scan_draft (bobbin_no)
-         VALUES ($1)
-         ON CONFLICT (bobbin_no) DO NOTHING`,
-        [bobbin_no]
+        `INSERT INTO dispatch_scan_draft (bobbin_no, scanned_by)
+         VALUES ($1, $2)
+         ON CONFLICT (bobbin_no, scanned_by) DO NOTHING`,
+        [bobbin_no, scanned_by]
     );
     return { success: true };
 };
 
-// All saved bobbins in scan sequence (oldest first).
-export const getDispatchScanDraftS = async () => {
+// The caller's saved bobbins in scan sequence (oldest first).
+export const getDispatchScanDraftS = async (scanned_by) => {
     const result = await pool.query(
-        `SELECT bobbin_no FROM dispatch_scan_draft ORDER BY id ASC`
+        `SELECT bobbin_no FROM dispatch_scan_draft
+         WHERE scanned_by = $1
+         ORDER BY id ASC`,
+        [scanned_by]
     );
     return { success: true, data: result.rows.map((r) => r.bobbin_no) };
 };
 
-// Remove a single bobbin (row delete / stale cleanup on reload).
-export const deleteDispatchScanDraftS = async (bobbin_no) => {
+// Remove a single bobbin from the caller's list (row delete / stale cleanup).
+export const deleteDispatchScanDraftS = async (bobbin_no, scanned_by) => {
     await pool.query(
-        `DELETE FROM dispatch_scan_draft WHERE bobbin_no = $1`,
-        [bobbin_no]
+        `DELETE FROM dispatch_scan_draft WHERE bobbin_no = $1 AND scanned_by = $2`,
+        [bobbin_no, scanned_by]
     );
     return { success: true };
 };
 
-// Clear the whole list (Clear button).
-export const clearDispatchScanDraftS = async () => {
-    await pool.query(`DELETE FROM dispatch_scan_draft`);
+// Clear the caller's whole list (Clear button).
+export const clearDispatchScanDraftS = async (scanned_by) => {
+    await pool.query(`DELETE FROM dispatch_scan_draft WHERE scanned_by = $1`, [scanned_by]);
     return { success: true };
 };

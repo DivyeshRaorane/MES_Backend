@@ -94,7 +94,14 @@ export const dispatchScanC = async (req, res) => {
         const result = await getDispatchScanS(bobbin_no.trim());
 
         if (!result.success) {
-            return res.status(result.status || 500).json({ success: false, message: result.message });
+            return res.status(result.status || 500).json({
+                success: false,
+                message: result.message,
+                ...(result.length_mismatch && {
+                    length_mismatch: true,
+                    length_check: result.length_check,
+                }),
+            });
         }
 
         res.status(200).json({ success: true, data: result.data });
@@ -104,18 +111,22 @@ export const dispatchScanC = async (req, res) => {
     }
 };
 
-/* ── Dispatch Scan DRAFT (shared list) ── */
+/* ── Dispatch Scan DRAFT (per-user list, scoped by the operator's emp_id) ── */
 
 // POST /fg/dispatch-scan/draft  body { bobbin_no }
 export const saveDispatchScanDraftC = async (req, res) => {
     try {
-        const bobbin_no = (req.body?.bobbin_no || "").trim();
+        const scanned_by = req.user?.emp_id;
+        if (!scanned_by) {
+            return res.status(401).json({ success: false, message: "Not authenticated" });
+        }
 
+        const bobbin_no = (req.body?.bobbin_no || "").trim();
         if (!bobbin_no) {
             return res.status(400).json({ success: false, message: "bobbin_no is required" });
         }
 
-        await saveDispatchScanDraftS(bobbin_no);
+        await saveDispatchScanDraftS(bobbin_no, scanned_by);
         res.status(201).json({ success: true });
     } catch (error) {
         console.error("Dispatch Scan Draft Save Error:", error.message);
@@ -123,10 +134,15 @@ export const saveDispatchScanDraftC = async (req, res) => {
     }
 };
 
-// GET /fg/dispatch-scan/draft
+// GET /fg/dispatch-scan/draft  → only the caller's bobbins
 export const getDispatchScanDraftC = async (req, res) => {
     try {
-        const result = await getDispatchScanDraftS();
+        const scanned_by = req.user?.emp_id;
+        if (!scanned_by) {
+            return res.status(401).json({ success: false, message: "Not authenticated" });
+        }
+
+        const result = await getDispatchScanDraftS(scanned_by);
         res.status(200).json({ success: true, data: result.data });
     } catch (error) {
         console.error("Dispatch Scan Draft List Error:", error.message);
@@ -134,16 +150,20 @@ export const getDispatchScanDraftC = async (req, res) => {
     }
 };
 
-// DELETE /fg/dispatch-scan/draft/:bobbin_no
+// DELETE /fg/dispatch-scan/draft/:bobbin_no  → only from the caller's list
 export const deleteDispatchScanDraftC = async (req, res) => {
     try {
-        const bobbin_no = (req.params?.bobbin_no || "").trim();
+        const scanned_by = req.user?.emp_id;
+        if (!scanned_by) {
+            return res.status(401).json({ success: false, message: "Not authenticated" });
+        }
 
+        const bobbin_no = (req.params?.bobbin_no || "").trim();
         if (!bobbin_no) {
             return res.status(400).json({ success: false, message: "bobbin_no is required" });
         }
 
-        await deleteDispatchScanDraftS(bobbin_no);
+        await deleteDispatchScanDraftS(bobbin_no, scanned_by);
         res.status(200).json({ success: true });
     } catch (error) {
         console.error("Dispatch Scan Draft Delete Error:", error.message);
@@ -151,10 +171,15 @@ export const deleteDispatchScanDraftC = async (req, res) => {
     }
 };
 
-// DELETE /fg/dispatch-scan/draft  (clear all)
+// DELETE /fg/dispatch-scan/draft  (clear the caller's list)
 export const clearDispatchScanDraftC = async (req, res) => {
     try {
-        await clearDispatchScanDraftS();
+        const scanned_by = req.user?.emp_id;
+        if (!scanned_by) {
+            return res.status(401).json({ success: false, message: "Not authenticated" });
+        }
+
+        await clearDispatchScanDraftS(scanned_by);
         res.status(200).json({ success: true });
     } catch (error) {
         console.error("Dispatch Scan Draft Clear Error:", error.message);
