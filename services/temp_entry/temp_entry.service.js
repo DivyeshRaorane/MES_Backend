@@ -56,18 +56,22 @@ export const createTempEntryS = async (payload) => {
 
         const masterResult = await client.query(
             `INSERT INTO temp_entry (
-                tesing_standrd, format_no, gr_clause_no, req_per_gr, bobbin_no, fiber_length,
+                testing_standard, format_no, gr_clause_no, req_per_gr, bobbin_no, fiber_length,
                 marker_a, marker_b, start_date, start_time, end_date, end_time, remark, result,
-                prepared_by, checked_by, physical_obs, at_1310, at_1550, at_1625, logged_in_user
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+                prepared_by, checked_by, physical_obs, at_1310, at_1550, at_1625,
+                before_at_1310, before_at_1550, before_at_1625,
+                after_at_1310, after_at_1550, after_at_1625, logged_in_user
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
             RETURNING temp_entry_id`,
             [
-                master.tesing_standrd, master.format_no, master.gr_clause_no, master.req_per_gr,
+                master.testing_standard, master.format_no, master.gr_clause_no, master.req_per_gr,
                 master.bobbin_no, master.fiber_length, master.marker_a, master.marker_b,
                 master.start_date, master.start_time, master.end_date || null, master.end_time || null,
                 master.remark || null, master.result || null, master.prepared_by || null,
                 master.checked_by || null, master.physical_obs || null,
-                master.at_1310 || null, master.at_1550 || null, master.at_1625 || null, logged_in_user
+                master.at_1310 || null, master.at_1550 || null, master.at_1625 || null,
+                master.before_at_1310 || null, master.before_at_1550 || null, master.before_at_1625 || null,
+                master.after_at_1310 || null, master.after_at_1550 || null, master.after_at_1625 || null, logged_in_user
             ]
         );
 
@@ -128,19 +132,23 @@ export const updateTempEntryS = async (id, payload) => {
 
         await client.query(
             `UPDATE temp_entry SET
-                tesing_standrd=$1, format_no=$2, gr_clause_no=$3, req_per_gr=$4,
+                testing_standard=$1, format_no=$2, gr_clause_no=$3, req_per_gr=$4,
                 bobbin_no=$5, fiber_length=$6, marker_a=$7, marker_b=$8,
                 start_date=$9, start_time=$10, end_date=$11, end_time=$12,
                 remark=$13, result=$14, prepared_by=$15, checked_by=$16,
-                physical_obs=$17, at_1310=$18, at_1550=$19, at_1625=$20, logged_in_user=$21
-             WHERE temp_entry_id = $22`,
+                physical_obs=$17, at_1310=$18, at_1550=$19, at_1625=$20,
+                before_at_1310=$21, before_at_1550=$22, before_at_1625=$23,
+                after_at_1310=$24, after_at_1550=$25, after_at_1625=$26, logged_in_user=$27
+             WHERE temp_entry_id = $28`,
             [
-                master.tesing_standrd, master.format_no, master.gr_clause_no, master.req_per_gr,
+                master.testing_standard, master.format_no, master.gr_clause_no, master.req_per_gr,
                 master.bobbin_no, master.fiber_length, master.marker_a, master.marker_b,
                 master.start_date, master.start_time, master.end_date || null, master.end_time || null,
                 master.remark || null, master.result || null, master.prepared_by || null,
                 master.checked_by || null, master.physical_obs || null,
-                master.at_1310 || null, master.at_1550 || null, master.at_1625 || null, logged_in_user, id
+                master.at_1310 || null, master.at_1550 || null, master.at_1625 || null,
+                master.before_at_1310 || null, master.before_at_1550 || null, master.before_at_1625 || null,
+                master.after_at_1310 || null, master.after_at_1550 || null, master.after_at_1625 || null, logged_in_user, id
             ]
         );
 

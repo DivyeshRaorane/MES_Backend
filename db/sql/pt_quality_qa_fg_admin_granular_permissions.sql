@@ -40,6 +40,7 @@ INSERT INTO permissions (code, description, module, sort_order) VALUES
 
   -- Quality Assurance
   ('qa.admin.qa_user',                'QA Admin · QA Users card',                 'qa',      407),
+  ('qa.admin.testing_standard',       'QA Admin · Testing Standards card',        'qa',      408),
 
   -- Finish Goods
   ('fg.admin.fg_user',                'FG Admin · FG Users card',                 'fg',      511),
